@@ -52,7 +52,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { TlsChoices } from "@/pages/tls";
-import { api, type Account } from "@/lib/api";
+import { api, type Account, type Domain } from "@/lib/api";
 import { bytes } from "@/lib/format";
 import { useMe } from "@/lib/session";
 
@@ -122,6 +122,7 @@ type Dialog =
 export function AccountsPage() {
   const client = useQueryClient();
   const { data: me } = useMe();
+  const full = me?.role === "admin";
   const { data, isLoading } = useQuery({
     queryKey: ["accounts"],
     queryFn: () => api.get<Account[]>("/accounts"),
@@ -183,7 +184,11 @@ export function AccountsPage() {
     <>
       <PageHeader
         title="Accounts"
-        description="Mailboxes on this server. Each one can sign in to mail apps and to this panel."
+        description={
+          full
+            ? "Mailboxes on this server. Each one can sign in to mail apps and to this panel."
+            : `Mailboxes on ${me?.manages.join(", ")}. Each one can sign in to mail apps and to this panel.`
+        }
       >
         <Button onClick={() => setDialog({ kind: "new" })}>
           <PlusIcon />
@@ -254,6 +259,13 @@ export function AccountsPage() {
                       <div className="flex gap-1.5">
                         {a.role === "admin" ? (
                           <Badge variant="default">Admin</Badge>
+                        ) : a.manages.length > 0 ? (
+                          <Badge
+                            variant="secondary"
+                            title={`Manages ${a.manages.join(", ")}`}
+                          >
+                            Domain admin
+                          </Badge>
                         ) : (
                           <Badge variant="outline">User</Badge>
                         )}
@@ -268,11 +280,23 @@ export function AccountsPage() {
                     </TableCell>
                     <TableCell>
                       <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
+                        <DropdownMenuTrigger
+                          asChild
+                          disabled={
+                            !full &&
+                            (a.role === "admin" || a.manages.length > 0)
+                          }
+                        >
                           <Button
                             variant="ghost"
                             size="icon-sm"
                             aria-label={`Actions for ${a.address}`}
+                            className={
+                              !full &&
+                              (a.role === "admin" || a.manages.length > 0)
+                                ? "invisible"
+                                : undefined
+                            }
                           >
                             <EllipsisIcon />
                           </Button>
@@ -326,6 +350,7 @@ export function AccountsPage() {
       )}
 
       <NewAccountSheet
+        full={full}
         open={dialog?.kind === "new"}
         onClose={() => setDialog(null)}
         onCreated={(address, password) => {
@@ -334,6 +359,7 @@ export function AccountsPage() {
         }}
       />
       <EditAccountSheet
+        full={full}
         account={dialog?.kind === "edit" ? dialog.account : null}
         self={dialog?.kind === "edit" && dialog.account.id === me?.id}
         onClose={() => setDialog(null)}
@@ -407,10 +433,12 @@ function Confirm(props: {
 }
 
 function NewAccountSheet({
+  full,
   open,
   onClose,
   onCreated,
 }: {
+  full: boolean;
   open: boolean;
   onClose: () => void;
   onCreated: (address: string, password: string | null) => void;
@@ -510,15 +538,17 @@ function NewAccountSheet({
                 <span className="text-sm text-muted-foreground">GB</span>
               </div>
             </div>
-            <label className="flex items-start justify-between gap-4 rounded-lg border p-3">
-              <span className="space-y-0.5">
-                <span className="block text-sm font-medium">Admin</span>
-                <span className="block text-xs text-muted-foreground">
-                  Can manage domains, accounts and this server.
+            {full && (
+              <label className="flex items-start justify-between gap-4 rounded-lg border p-3">
+                <span className="space-y-0.5">
+                  <span className="block text-sm font-medium">Admin</span>
+                  <span className="block text-xs text-muted-foreground">
+                    Can manage domains, accounts and this server.
+                  </span>
                 </span>
-              </span>
-              <Switch checked={admin} onCheckedChange={setAdmin} />
-            </label>
+                <Switch checked={admin} onCheckedChange={setAdmin} />
+              </label>
+            )}
           </div>
           <SheetFooter className="flex-row justify-end border-t">
             <Button type="button" variant="ghost" onClick={onClose}>
@@ -535,11 +565,13 @@ function NewAccountSheet({
 }
 
 function EditAccountSheet({
+  full,
   account,
   self,
   onClose,
   onSaved,
 }: {
+  full: boolean;
   account: Account | null;
   self: boolean;
   onClose: () => void;
@@ -550,6 +582,7 @@ function EditAccountSheet({
       <SheetContent>
         {account && (
           <EditForm
+            full={full}
             key={account.id}
             account={account}
             self={self}
@@ -563,11 +596,13 @@ function EditAccountSheet({
 }
 
 function EditForm({
+  full,
   account,
   self,
   onClose,
   onSaved,
 }: {
+  full: boolean;
   account: Account;
   self: boolean;
   onClose: () => void;
@@ -583,6 +618,15 @@ function EditForm({
     queryKey: ["limits", "account", account.id],
     queryFn: () => api.get<AccountLimits>(`/accounts/${account.id}/limits`),
   });
+  const domains = useQuery({
+    queryKey: ["domains"],
+    queryFn: () => api.get<Domain[]>("/domains"),
+    enabled: full,
+  });
+  const [manages, setManages] = useState<string[]>(account.manages);
+  const managesChanged =
+    manages.length !== account.manages.length ||
+    manages.some((d) => !account.manages.includes(d));
   const [hour, setHour] = useState<string | null>(null);
   const [day, setDay] = useState<string | null>(null);
   const own = limits.data?.limits;
@@ -594,11 +638,14 @@ function EditForm({
     mutationFn: async () => {
       await api.patch(`/accounts/${account.id}`, {
         display_name: name.trim(),
-        role: admin ? "admin" : "user",
+        role: full ? (admin ? "admin" : "user") : account.role,
         disabled: !enabled,
         quota_bytes: quota ? Math.round(Number(quota) * GB) : 0,
       });
-      if (hour !== null || day !== null) {
+      if (full && !admin && managesChanged) {
+        await api.put(`/accounts/${account.id}/manages`, { domains: manages });
+      }
+      if (full && (hour !== null || day !== null)) {
         const parse = (v: string) =>
           v.trim() === "" ? null : Math.max(0, Math.round(Number(v)));
         await api.put(`/accounts/${account.id}/limits`, {
@@ -657,66 +704,108 @@ function EditForm({
             </span>
           </div>
         </div>
-        <fieldset className="space-y-2">
-          <legend className="text-sm font-medium">
-            Sending to other servers
-          </legend>
-          <div className="grid grid-cols-2 gap-3">
-            {(
-              [
+        {full && (
+          <fieldset className="space-y-2">
+            <legend className="text-sm font-medium">
+              Sending to other servers
+            </legend>
+            <div className="grid grid-cols-2 gap-3">
+              {(
                 [
-                  "edit-hour",
-                  "Per hour",
-                  hourValue,
-                  setHour,
-                  limits.data?.usage.sent_hour,
-                  "in the last hour",
-                ],
-                [
-                  "edit-day",
-                  "Per day",
-                  dayValue,
-                  setDay,
-                  limits.data?.usage.sent_day,
-                  "today",
-                ],
-              ] as const
-            ).map(([id, label, value, set, sent, when]) => (
-              <div key={id} className="space-y-1.5">
-                <Label htmlFor={id} className="text-xs text-muted-foreground">
-                  {label}
-                </Label>
-                <Input
-                  id={id}
-                  type="number"
-                  min="0"
-                  className="tabular-nums"
-                  value={value}
-                  onChange={(e) => set(e.target.value)}
-                  placeholder="Server default"
-                />
-                {sent !== undefined && (
-                  <p className="text-xs text-muted-foreground tabular-nums">
-                    {sent} sent {when}
-                  </p>
-                )}
-              </div>
-            ))}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Recipients on other servers. Empty uses the server default; 0 means
-            no limit.
-          </p>
-        </fieldset>
-        <label className="flex items-start justify-between gap-4 rounded-lg border p-3">
-          <span className="space-y-0.5">
-            <span className="block text-sm font-medium">Admin</span>
-            <span className="block text-xs text-muted-foreground">
-              Can manage domains, accounts and this server.
+                  [
+                    "edit-hour",
+                    "Per hour",
+                    hourValue,
+                    setHour,
+                    limits.data?.usage.sent_hour,
+                    "in the last hour",
+                  ],
+                  [
+                    "edit-day",
+                    "Per day",
+                    dayValue,
+                    setDay,
+                    limits.data?.usage.sent_day,
+                    "today",
+                  ],
+                ] as const
+              ).map(([id, label, value, set, sent, when]) => (
+                <div key={id} className="space-y-1.5">
+                  <Label htmlFor={id} className="text-xs text-muted-foreground">
+                    {label}
+                  </Label>
+                  <Input
+                    id={id}
+                    type="number"
+                    min="0"
+                    className="tabular-nums"
+                    value={value}
+                    onChange={(e) => set(e.target.value)}
+                    placeholder="Server default"
+                  />
+                  {sent !== undefined && (
+                    <p className="text-xs text-muted-foreground tabular-nums">
+                      {sent} sent {when}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Recipients on other servers. Empty uses the server default; 0
+              means no limit.
+            </p>
+          </fieldset>
+        )}
+        {full && (
+          <label className="flex items-start justify-between gap-4 rounded-lg border p-3">
+            <span className="space-y-0.5">
+              <span className="block text-sm font-medium">Admin</span>
+              <span className="block text-xs text-muted-foreground">
+                Can manage domains, accounts and this server.
+              </span>
             </span>
-          </span>
-          <Switch checked={admin} onCheckedChange={setAdmin} disabled={self} />
-        </label>
+            <Switch
+              checked={admin}
+              onCheckedChange={setAdmin}
+              disabled={self}
+            />
+          </label>
+        )}
+        {full &&
+          !admin &&
+          !account.resource &&
+          (domains.data?.length ?? 0) > 0 && (
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium">Domain admin for</legend>
+              <div className="divide-y rounded-lg border">
+                {domains.data?.map((d) => (
+                  <label
+                    key={d.name}
+                    className="flex cursor-pointer items-center gap-3 px-3 py-2.5 text-sm"
+                  >
+                    <input
+                      type="checkbox"
+                      className="size-4 accent-primary"
+                      checked={manages.includes(d.name)}
+                      onChange={(e) =>
+                        setManages((m) =>
+                          e.target.checked
+                            ? [...m, d.name]
+                            : m.filter((x) => x !== d.name),
+                        )
+                      }
+                    />
+                    {d.name}
+                  </label>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                They can add and change accounts and aliases on these domains,
+                but not admins, other domains or the server.
+              </p>
+            </fieldset>
+          )}
         <label className="flex items-start justify-between gap-4 rounded-lg border p-3">
           <span className="space-y-0.5">
             <span className="block text-sm font-medium">Can sign in</span>
@@ -730,16 +819,18 @@ function EditForm({
             disabled={self}
           />
         </label>
-        <div className="space-y-2">
-          <p className="text-sm font-medium">TLS with other servers</p>
-          <TlsChoices
-            path={`/accounts/${account.id}/tls`}
-            queryKey={["tls", "account", account.id]}
-          />
-          <p className="text-xs text-muted-foreground">
-            These two switches save as you flip them.
-          </p>
-        </div>
+        {full && (
+          <div className="space-y-2">
+            <p className="text-sm font-medium">TLS with other servers</p>
+            <TlsChoices
+              path={`/accounts/${account.id}/tls`}
+              queryKey={["tls", "account", account.id]}
+            />
+            <p className="text-xs text-muted-foreground">
+              These two switches save as you flip them.
+            </p>
+          </div>
+        )}
       </div>
       <SheetFooter className="flex-row justify-end border-t">
         <Button type="button" variant="ghost" onClick={onClose}>

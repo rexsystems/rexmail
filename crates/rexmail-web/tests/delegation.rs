@@ -1,0 +1,416 @@
+//! Domain admins over the panel API: what they see and what they can't
+//! touch.
+
+use rexmail_store::{Role, Store};
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+
+struct Panel {
+    url: String,
+    store: Store,
+    bob: i64,
+    _dir: tempfile::TempDir,
+}
+
+async fn start() -> Panel {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    store.add_domain("x.org").unwrap();
+    store.add_domain("y.org").unwrap();
+    let admin = store
+        .create_account(
+            "admin@x.org",
+            &rexmail_auth::hash_password("admin password 1").unwrap(),
+        )
+        .unwrap();
+    store.set_role(admin.id, Role::Admin).unwrap();
+    let pw = rexmail_auth::hash_password("long password 1").unwrap();
+    let bob = store.create_account("bob@x.org", &pw).unwrap().id;
+    store.create_account("dana@x.org", &pw).unwrap();
+    store.create_account("carol@y.org", &pw).unwrap();
+    let auth = Arc::new(rexmail_auth::Authenticator::new(
+        store.clone(),
+        20,
+        Duration::from_secs(60),
+    ));
+    let live = rexmail_tls::LiveCert::new(rexmail_tls::self_signed_key("mail.x.org").unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!(
+        "https://127.0.0.1:{}",
+        listener.local_addr().unwrap().port()
+    );
+    let mut ctx = rexmail_web::WebContext::new(store.clone(), auth, "mail.x.org", &url);
+    ctx.live_cert = Some(live.clone());
+    let app = rexmail_web::router(Arc::new(ctx));
+    let tls = rexmail_web::https_config(rexmail_acme::HttpsCerts {
+        live,
+        challenges: None,
+    })
+    .unwrap();
+    tokio::spawn(rexmail_web::serve_https(listener, tls, app));
+    Panel {
+        url,
+        store,
+        bob,
+        _dir: dir,
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .cookie_store(true)
+        .no_proxy()
+        .build()
+        .unwrap()
+}
+
+async fn call(
+    c: &reqwest::Client,
+    p: &Panel,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> (u16, Value) {
+    let m = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+    let mut req = c.request(m.clone(), format!("{}{path}", p.url));
+    if m != reqwest::Method::GET {
+        req = req.header("x-rexmail", "1").json(&body);
+    }
+    let res = req.send().await.unwrap();
+    let status = res.status().as_u16();
+    let v = res.json::<Value>().await.unwrap_or(Value::Null);
+    (status, v)
+}
+
+async fn login(c: &reqwest::Client, p: &Panel, address: &str, password: &str) -> (u16, Value) {
+    call(
+        c,
+        p,
+        "POST",
+        "/api/auth/login",
+        json!({ "address": address, "password": password }),
+    )
+    .await
+}
+
+fn id_of(list: &Value, address: &str) -> i64 {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["address"] == address)
+        .map(|a| a["id"].as_i64().unwrap())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn domain_admins_manage_only_their_domains() {
+    let p = start().await;
+    let admin = client();
+    assert_eq!(
+        login(&admin, &p, "admin@x.org", "admin password 1").await.0,
+        200
+    );
+    let (_, all) = call(&admin, &p, "GET", "/api/accounts", json!(null)).await;
+    let dana = id_of(&all, "dana@x.org");
+    let admin_id = id_of(&all, "admin@x.org");
+    let carol = id_of(&all, "carol@y.org");
+
+    // Only for plain accounts, and only for domains that exist.
+    let (s, _) = call(
+        &admin,
+        &p,
+        "PUT",
+        &format!("/api/accounts/{admin_id}/manages"),
+        json!({ "domains": ["x.org"] }),
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, _) = call(
+        &admin,
+        &p,
+        "PUT",
+        &format!("/api/accounts/{dana}/manages"),
+        json!({ "domains": ["z.example"] }),
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, v) = call(
+        &admin,
+        &p,
+        "PUT",
+        &format!("/api/accounts/{dana}/manages"),
+        json!({ "domains": ["X.org."] }),
+    )
+    .await;
+    assert_eq!((s, v["manages"].clone()), (200, json!(["x.org"])));
+
+    let d = client();
+    assert_eq!(login(&d, &p, "dana@x.org", "long password 1").await.0, 200);
+    let (_, me) = call(&d, &p, "GET", "/api/me", json!(null)).await;
+    assert_eq!(me["manages"], json!(["x.org"]));
+
+    // Sees only x.org.
+    let (s, v) = call(&d, &p, "GET", "/api/domains", json!(null)).await;
+    assert_eq!(s, 200);
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    let (_, v) = call(&d, &p, "GET", "/api/accounts", json!(null)).await;
+    let seen: Vec<&str> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["address"].as_str().unwrap())
+        .collect();
+    assert!(seen.iter().all(|a| a.ends_with("@x.org")), "{seen:?}");
+    assert_eq!(
+        call(&d, &p, "GET", "/api/domains/y.org/dns", json!(null))
+            .await
+            .0,
+        404
+    );
+
+    // Server-wide pages stay closed.
+    for path in [
+        "/api/overview",
+        "/api/audit",
+        "/api/relays",
+        "/api/tls",
+        "/api/quarantine",
+    ] {
+        assert_eq!(
+            call(&d, &p, "GET", path, json!(null)).await.0,
+            403,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        call(
+            &d,
+            &p,
+            "POST",
+            "/api/domains",
+            json!({ "name": "new.example" })
+        )
+        .await
+        .0,
+        403
+    );
+    assert_eq!(
+        call(&d, &p, "DELETE", "/api/domains/x.org", json!(null))
+            .await
+            .0,
+        403
+    );
+    assert_eq!(call(&d, &p, "PUT", "/api/domains/x.org/limits", json!({"quota_bytes":0,"default_quota_bytes":0,"max_accounts":0,"send_per_hour":0,"send_per_day":0})).await.0, 403);
+
+    // Accounts: in x.org yes, elsewhere no, and never an admin.
+    let (s, v) = call(
+        &d,
+        &p,
+        "POST",
+        "/api/accounts",
+        json!({ "address": "eve@x.org", "password": "another password" }),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let eve = v["account"]["id"].as_i64().unwrap();
+    let (s, _) = call(
+        &d,
+        &p,
+        "POST",
+        "/api/accounts",
+        json!({ "address": "eve@y.org", "password": "another password" }),
+    )
+    .await;
+    assert_eq!(s, 404);
+    let (s, _) = call(
+        &d,
+        &p,
+        "POST",
+        "/api/accounts",
+        json!({ "address": "boss@x.org", "password": "another password", "admin": true }),
+    )
+    .await;
+    assert_eq!(s, 403);
+    let (s, _) = call(
+        &d,
+        &p,
+        "PATCH",
+        &format!("/api/accounts/{eve}"),
+        json!({ "role": "admin" }),
+    )
+    .await;
+    assert_eq!(s, 403);
+    let (s, _) = call(
+        &d,
+        &p,
+        "PATCH",
+        &format!("/api/accounts/{eve}"),
+        json!({ "display_name": "Eve" }),
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    // The server admin's account lives in x.org too, but it's off limits.
+    for (m, path) in [
+        ("POST", format!("/api/accounts/{admin_id}/password")),
+        ("POST", format!("/api/accounts/{admin_id}/reset-2fa")),
+        ("PATCH", format!("/api/accounts/{admin_id}")),
+        ("DELETE", format!("/api/accounts/{admin_id}")),
+        ("GET", format!("/api/accounts/{admin_id}/limits")),
+    ] {
+        assert_eq!(call(&d, &p, m, &path, json!({})).await.0, 403, "{m} {path}");
+    }
+    // Another domain's account doesn't exist as far as dana can tell.
+    assert_eq!(
+        call(
+            &d,
+            &p,
+            "POST",
+            &format!("/api/accounts/{carol}/password"),
+            json!({})
+        )
+        .await
+        .0,
+        404
+    );
+    // Nor can dana hand out domains.
+    assert_eq!(
+        call(
+            &d,
+            &p,
+            "PUT",
+            &format!("/api/accounts/{eve}/manages"),
+            json!({ "domains": ["x.org"] })
+        )
+        .await
+        .0,
+        403
+    );
+
+    // Aliases follow the same line.
+    assert_eq!(
+        call(
+            &d,
+            &p,
+            "POST",
+            "/api/aliases",
+            json!({ "address": "sales@x.org", "target": "bob@x.org" })
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        call(
+            &d,
+            &p,
+            "POST",
+            "/api/aliases",
+            json!({ "address": "sales@y.org", "target": "bob@x.org" })
+        )
+        .await
+        .0,
+        404
+    );
+    assert_eq!(
+        call(
+            &admin,
+            &p,
+            "POST",
+            "/api/aliases",
+            json!({ "address": "info@y.org", "target": "carol@y.org" })
+        )
+        .await
+        .0,
+        200
+    );
+    let (_, v) = call(&d, &p, "GET", "/api/aliases", json!(null)).await;
+    assert_eq!(v.as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(
+        call(&d, &p, "DELETE", "/api/aliases/info@y.org", json!(null))
+            .await
+            .0,
+        404
+    );
+
+    // Quotas fit inside the domain's own.
+    call(&admin, &p, "PUT", "/api/domains/x.org/limits", json!({"quota_bytes":1_000_000,"default_quota_bytes":0,"max_accounts":0,"send_per_hour":0,"send_per_day":0})).await;
+    assert_eq!(
+        call(
+            &d,
+            &p,
+            "PATCH",
+            &format!("/api/accounts/{eve}"),
+            json!({ "quota_bytes": 2_000_000 })
+        )
+        .await
+        .0,
+        400
+    );
+    assert_eq!(
+        call(
+            &d,
+            &p,
+            "PATCH",
+            &format!("/api/accounts/{eve}"),
+            json!({ "quota_bytes": 500_000 })
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        call(
+            &d,
+            &p,
+            "PATCH",
+            &format!("/api/accounts/{eve}"),
+            json!({ "quota_bytes": 0 })
+        )
+        .await
+        .0,
+        400
+    );
+    let (s, v) = call(&d, &p, "GET", "/api/limits", json!(null)).await;
+    assert_eq!(
+        (
+            s,
+            v["can_change"].clone(),
+            v["domains"].as_array().unwrap().len()
+        ),
+        (200, json!(false), 1)
+    );
+    assert_eq!(
+        call(
+            &d,
+            &p,
+            "PUT",
+            &format!("/api/accounts/{eve}/limits"),
+            json!({ "send_per_hour": 0 })
+        )
+        .await
+        .0,
+        403
+    );
+
+    // Taking the domain away closes the panel again, right away.
+    assert_eq!(
+        call(
+            &admin,
+            &p,
+            "PUT",
+            &format!("/api/accounts/{dana}/manages"),
+            json!({ "domains": [] })
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        call(&d, &p, "GET", "/api/accounts", json!(null)).await.0,
+        403
+    );
+    assert!(p.store.managed_domains(dana).unwrap().is_empty());
+    let _ = p.bob;
+}

@@ -4,8 +4,9 @@
 
 use crate::{
     WebContext,
+    admin::managed_target,
     error::{ApiError, ApiResult},
-    session::{Admin, User},
+    session::{Admin, Manager, User},
 };
 use axum::{
     Json,
@@ -73,13 +74,12 @@ pub async fn my_usage(State(ctx): State<Arc<WebContext>>, user: User) -> ApiResu
     Ok(Json(usage_json(&ctx.store.usage(user.info.id)?)))
 }
 
-pub async fn overview(
-    State(ctx): State<Arc<WebContext>>,
-    Admin(_user): Admin,
-) -> ApiResult<Json<Value>> {
+/// The server's defaults and every domain's limits. A domain admin sees
+/// only their own domains and can't change any of it.
+pub async fn overview(State(ctx): State<Arc<WebContext>>, m: Manager) -> ApiResult<Json<Value>> {
     let (hour, day) = ctx.store.default_send_limits()?;
     let mut domains = Vec::new();
-    for d in ctx.store.domains()? {
+    for d in ctx.store.domains()?.into_iter().filter(|d| m.manages(d)) {
         let mut v = domain_json(&ctx.store.domain_limits(&d)?);
         v["domain"] = json!(d);
         v["accounts"] = json!(ctx.store.domain_account_count(&d)?);
@@ -89,6 +89,7 @@ pub async fn overview(
     Ok(Json(json!({
         "defaults": { "send_per_hour": hour, "send_per_day": day },
         "domains": domains,
+        "can_change": m.is_full(),
     })))
 }
 
@@ -168,12 +169,10 @@ pub async fn set_domain(
 
 pub async fn get_account(
     State(ctx): State<Arc<WebContext>>,
-    Admin(_user): Admin,
+    m: Manager,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
-    ctx.store
-        .account_info(id)?
-        .ok_or_else(|| ApiError::not_found("account"))?;
+    managed_target(&ctx, &m, id)?;
     Ok(Json(json!({
         "limits": account_json(&ctx.store.account_limits(id)?),
         "usage": usage_json(&ctx.store.usage(id)?),

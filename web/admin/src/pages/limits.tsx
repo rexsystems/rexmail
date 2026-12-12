@@ -43,6 +43,8 @@ interface DomainLimits {
 interface Limits {
   defaults: { send_per_hour: number; send_per_day: number };
   domains: DomainLimits[];
+  /** False for a domain admin, who only reads these. */
+  can_change: boolean;
 }
 
 /** A number field where empty means "no limit". */
@@ -100,10 +102,17 @@ export function LimitsPage() {
         <Skeleton className="h-64 w-full" />
       ) : (
         <>
-          <Defaults
-            initial={data.data.defaults}
-            onSaved={() => client.invalidateQueries({ queryKey: ["limits"] })}
-          />
+          {data.data.can_change ? (
+            <Defaults
+              initial={data.data.defaults}
+              onSaved={() => client.invalidateQueries({ queryKey: ["limits"] })}
+            />
+          ) : (
+            <p className="mb-8 rounded-lg border bg-card px-4 py-3 text-sm text-muted-foreground">
+              A server admin sets these limits. Each mailbox's own storage limit
+              is on the Accounts page, inside what the domain has.
+            </p>
+          )}
           <Section
             title="Domains"
             description="Storage counts every mailbox of the domain together. Sending limits count recipients on other servers for the whole domain."
@@ -160,13 +169,15 @@ export function LimitsPage() {
                           {show(d.send_per_day)}
                         </TableCell>
                         <TableCell className="text-right">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => setEditing(d)}
-                          >
-                            Edit
-                          </Button>
+                          {data.data.can_change && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setEditing(d)}
+                            >
+                              Edit
+                            </Button>
+                          )}
                         </TableCell>
                       </TableRow>
                     ))}

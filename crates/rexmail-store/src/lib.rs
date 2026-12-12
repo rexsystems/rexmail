@@ -9,6 +9,7 @@ mod admin;
 mod apikeys;
 mod apppass;
 mod blob;
+mod delegation;
 mod jmap;
 mod mail;
 mod quota;
@@ -21,6 +22,7 @@ pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSe
 pub use apikeys::{ApiKey, RelayHost, Scope, api_key_hash, check_networks, ip_in};
 pub use apppass::{AppPassword, Protocol, app_password_hash};
 pub use blob::{BlobId, BlobStore};
+pub use delegation::{Booking, BookingOutcome, Resource, ResourceBooking, ResourceKind};
 pub use jmap::{ChangeKind, Changes, Upload};
 pub use mail::{ListFilter, ListedMessage, MailboxCounts, Summary};
 pub use quota::{

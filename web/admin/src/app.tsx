@@ -74,25 +74,28 @@ export function App() {
   }
 
   const admin = me.role === "admin";
+  const manager = admin || me.manages.length > 0;
+  const home = admin ? "/" : manager ? "/accounts" : "/mail";
   return (
     <Routes>
-      <Route
-        path="/login"
-        element={<Navigate to={admin ? "/" : "/mail"} replace />}
-      />
+      <Route path="/login" element={<Navigate to={home} replace />} />
       <Route element={<Layout me={me} />}>
         {admin && (
           <>
             <Route index element={<OverviewPage />} />
+            <Route path="relays" element={<RelaysPage />} />
+            <Route path="tls" element={<TlsPage />} />
+            <Route path="spam/server" element={<SpamAdminPage />} />
+            <Route path="audit" element={<AuditPage />} />
+          </>
+        )}
+        {manager && (
+          <>
             <Route path="domains" element={<DomainsPage />} />
             <Route path="domains/:name" element={<DomainDnsPage />} />
             <Route path="accounts" element={<AccountsPage />} />
             <Route path="aliases" element={<AliasesPage />} />
-            <Route path="relays" element={<RelaysPage />} />
-            <Route path="tls" element={<TlsPage />} />
             <Route path="limits" element={<LimitsPage />} />
-            <Route path="spam/server" element={<SpamAdminPage />} />
-            <Route path="audit" element={<AuditPage />} />
           </>
         )}
         <Route path="mail" element={<MailPage />} />
@@ -103,10 +106,7 @@ export function App() {
         <Route path="filters" element={<FiltersPage />} />
         <Route path="spam" element={<SpamPage />} />
         <Route path="quarantine" element={<QuarantinePage />} />
-        <Route
-          path="*"
-          element={<Navigate to={admin ? "/" : "/mail"} replace />}
-        />
+        <Route path="*" element={<Navigate to={home} replace />} />
       </Route>
     </Routes>
   );

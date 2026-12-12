@@ -257,6 +257,7 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             put(tls::set_policy).delete(tls::delete_policy),
         )
         .route("/accounts/{id}/password", post(admin::reset_password))
+        .route("/accounts/{id}/manages", put(admin::set_managed_domains))
         .route("/accounts/{id}/reset-2fa", post(admin::reset_2fa))
         .route("/aliases", get(admin::aliases).post(admin::add_alias))
         .route("/aliases/{address}", delete(admin::delete_alias))

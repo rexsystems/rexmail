@@ -18,7 +18,11 @@ export function setUnauthorizedHandler(fn: () => void) {
   onUnauthorized = fn;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function request<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method,
     credentials: "same-origin",
@@ -42,7 +46,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       onUnauthorized?.();
     }
     const message =
-      data && typeof data === "object" && "error" in data ? String((data as { error: unknown }).error) : res.statusText;
+      data && typeof data === "object" && "error" in data
+        ? String((data as { error: unknown }).error)
+        : res.statusText;
     throw new ApiError(res.status, message || `request failed (${res.status})`);
   }
   return data as T;
@@ -70,6 +76,8 @@ export interface Me {
   address: string;
   display_name: string;
   role: Role;
+  /** Domains this account manages; empty unless it's a domain admin. */
+  manages: string[];
   totp: boolean;
   passkeys: PasskeyInfo[];
   passkeys_available: boolean;
@@ -79,7 +87,12 @@ export interface Me {
 
 export type LoginResult =
   | { status: "ok"; me: Me }
-  | { status: "second_factor"; ticket: string; totp: boolean; passkey: boolean };
+  | {
+      status: "second_factor";
+      ticket: string;
+      totp: boolean;
+      passkey: boolean;
+    };
 
 export interface AuditEntry {
   at: number;
@@ -101,7 +114,12 @@ export interface Overview {
   aliases: number;
   queue: number;
   used_bytes: number;
-  certificate: { issuer: string; self_signed: boolean; not_after: number; days_left: number } | null;
+  certificate: {
+    issuer: string;
+    self_signed: boolean;
+    not_after: number;
+    days_left: number;
+  } | null;
   listeners: { name: string; addr: string }[];
   recent: AuditEntry[];
 }
@@ -143,6 +161,18 @@ export interface Account {
   totp: boolean;
   passkeys: number;
   created_at: number;
+  /** Domains this account manages as a domain admin. */
+  manages: string[];
+  resource: Resource | null;
+}
+
+export type ResourceKind = "room" | "equipment" | "other";
+export type Booking = "accept" | "accept_if_free" | "manual";
+
+export interface Resource {
+  kind: ResourceKind;
+  booking: Booking;
+  capacity: number;
 }
 
 export interface Alias {

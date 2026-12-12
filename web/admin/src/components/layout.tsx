@@ -69,6 +69,11 @@ const adminLinks = [
   { to: "/audit", label: "Activity", icon: ActivityIcon },
 ];
 
+/** What a domain admin gets: their domains, accounts and aliases. */
+const domainAdminLinks = adminLinks.filter((l) =>
+  ["/domains", "/accounts", "/aliases", "/limits"].includes(l.to),
+);
+
 const roleIcons: Record<Role, typeof InboxIcon> = {
   inbox: InboxIcon,
   drafts: FileTextIcon,
@@ -323,7 +328,12 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
   const signOut = useSignOut();
   const navigate = useNavigate();
   const compose = useCompose();
-  const links = me.role === "admin" ? adminLinks : [];
+  const links =
+    me.role === "admin"
+      ? adminLinks
+      : me.manages.length > 0
+        ? domainAdminLinks
+        : [];
   const initials = (me.display_name || me.address).slice(0, 1).toUpperCase();
   return (
     <div className="flex h-full flex-col">
@@ -349,7 +359,7 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
         <MailNav onNavigate={onNavigate} />
         {links.length > 0 && (
           <p className="px-2 pt-5 pb-1.5 text-xs font-medium text-muted-foreground">
-            Server
+            {me.role === "admin" ? "Server" : "Your domains"}
           </p>
         )}
         {links.map(({ to, label, icon: Icon, end }) => (

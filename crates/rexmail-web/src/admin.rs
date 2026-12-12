@@ -5,7 +5,7 @@ use crate::{
     WebContext,
     error::{ApiError, ApiResult},
     me::{check_new_password, hash},
-    session::Admin,
+    session::{Admin, Manager},
 };
 use axum::{
     Json,
@@ -13,9 +13,10 @@ use axum::{
     http::StatusCode,
 };
 use rexmail_setup::plan::{ChangeKind, Wanted, plan, wanted_records};
-use rexmail_store::{AccountInfo, Role};
+use rexmail_store::{AccountInfo, Resource, Role};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 fn ok() -> Json<Value> {
@@ -23,7 +24,17 @@ fn ok() -> Json<Value> {
 }
 
 fn account_json(a: &AccountInfo) -> Value {
+    account_json_with(a, &[], None)
+}
+
+fn account_json_with(a: &AccountInfo, manages: &[String], resource: Option<&Resource>) -> Value {
     json!({
+        "manages": manages,
+        "resource": resource.map(|r| json!({
+            "kind": r.kind.as_str(),
+            "booking": r.booking.as_str(),
+            "capacity": r.capacity,
+        })),
         "id": a.id,
         "address": a.address,
         "display_name": a.display_name,
@@ -101,14 +112,12 @@ pub async fn overview(
     })))
 }
 
-pub async fn domains(
-    State(ctx): State<Arc<WebContext>>,
-    Admin(_): Admin,
-) -> ApiResult<Json<Value>> {
+pub async fn domains(State(ctx): State<Arc<WebContext>>, m: Manager) -> ApiResult<Json<Value>> {
     let list: Vec<Value> = ctx
         .store
         .domain_infos()?
         .into_iter()
+        .filter(|d| m.manages(&d.name))
         .map(|d| {
             json!({
                 "name": d.name,
@@ -165,11 +174,11 @@ pub async fn delete_domain(
 /// The records the domain needs and whether DNS has them now.
 pub async fn domain_dns(
     State(ctx): State<Arc<WebContext>>,
-    Admin(_): Admin,
+    m: Manager,
     Path(name): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let name = name.to_lowercase();
-    if !ctx.store.domains()?.contains(&name) {
+    if !m.manages(&name) || !ctx.store.domains()?.contains(&name) {
         return Err(ApiError::not_found("domain"));
     }
     let keys = ctx.store.dkim_keys(&name)?;
@@ -227,15 +236,21 @@ pub async fn domain_dns(
     })))
 }
 
-pub async fn accounts(
-    State(ctx): State<Arc<WebContext>>,
-    Admin(_): Admin,
-) -> ApiResult<Json<Value>> {
+pub async fn accounts(State(ctx): State<Arc<WebContext>>, m: Manager) -> ApiResult<Json<Value>> {
+    let admins: HashMap<i64, Vec<String>> = ctx.store.domain_admins()?.into_iter().collect();
+    let resources: HashMap<i64, Resource> = ctx.store.resources()?.into_iter().collect();
     let list: Vec<Value> = ctx
         .store
         .account_infos()?
         .iter()
-        .map(account_json)
+        .filter(|a| m.manages_address(&a.address))
+        .map(|a| {
+            account_json_with(
+                a,
+                admins.get(&a.id).map(Vec::as_slice).unwrap_or_default(),
+                resources.get(&a.id),
+            )
+        })
         .collect();
     Ok(Json(json!(list)))
 }
@@ -255,9 +270,16 @@ pub struct NewAccount {
 
 pub async fn add_account(
     State(ctx): State<Arc<WebContext>>,
-    Admin(user): Admin,
+    m: Manager,
     Json(body): Json<NewAccount>,
 ) -> ApiResult<Json<Value>> {
+    if body.admin {
+        m.require_full()?;
+    }
+    let domain = rexmail_store::domain_of(body.address.trim()).to_lowercase();
+    m.check_domain(&domain, "domain")?;
+    check_quota_for(&ctx, &m, &domain, body.quota_bytes)?;
+    let user = &m.user;
     let (password, generated) = match body.password.filter(|p| !p.is_empty()) {
         Some(p) => {
             check_new_password(&p)?;
@@ -268,7 +290,6 @@ pub async fn add_account(
             true,
         ),
     };
-    let domain = rexmail_store::domain_of(body.address.trim()).to_lowercase();
     if !ctx.store.domain_has_room_for_account(&domain)? {
         return Err(ApiError::bad_request(format!(
             "{domain} already has as many accounts as its limit allows"
@@ -323,6 +344,42 @@ fn target(ctx: &WebContext, id: i64) -> ApiResult<AccountInfo> {
         .ok_or_else(|| ApiError::not_found("account"))
 }
 
+/// The account a manager wants to change. A domain admin sees only the
+/// accounts of their domains, and can't change server admins or other
+/// domain admins, so they can never take over an account that has more
+/// power than their own.
+pub(crate) fn managed_target(ctx: &WebContext, m: &Manager, id: i64) -> ApiResult<AccountInfo> {
+    let acc = target(ctx, id)?;
+    if m.is_full() {
+        return Ok(acc);
+    }
+    if !m.manages_address(&acc.address) {
+        return Err(ApiError::not_found("account"));
+    }
+    if acc.role == Role::Admin || !ctx.store.managed_domains(id)?.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "only a server admin can change admins and domain admins",
+        ));
+    }
+    Ok(acc)
+}
+
+/// A domain admin can't give one account more room than the whole
+/// domain has.
+fn check_quota_for(ctx: &WebContext, m: &Manager, domain: &str, quota: u64) -> ApiResult<()> {
+    if m.is_full() {
+        return Ok(());
+    }
+    let limit = ctx.store.domain_limits(domain)?.quota_bytes;
+    if limit > 0 && (quota == 0 || quota > limit) {
+        return Err(ApiError::bad_request(
+            "the storage limit has to fit inside the domain's own limit",
+        ));
+    }
+    Ok(())
+}
+
 fn not_yourself(user: &crate::session::User, id: i64, what: &str) -> ApiResult<()> {
     if user.info.id == id {
         return Err(ApiError::new(
@@ -335,11 +392,20 @@ fn not_yourself(user: &crate::session::User, id: i64, what: &str) -> ApiResult<(
 
 pub async fn update_account(
     State(ctx): State<Arc<WebContext>>,
-    Admin(user): Admin,
+    m: Manager,
     Path(id): Path<i64>,
     Json(body): Json<AccountChange>,
 ) -> ApiResult<Json<Value>> {
-    let acc = target(&ctx, id)?;
+    let acc = managed_target(&ctx, &m, id)?;
+    if body.role.as_deref().is_some_and(|r| r != acc.role.as_str()) {
+        m.require_full()?;
+    }
+    if let Some(q) = body.quota_bytes
+        && q != acc.quota_bytes
+    {
+        check_quota_for(&ctx, &m, rexmail_store::domain_of(&acc.address), q)?;
+    }
+    let user = &m.user;
     if let Some(name) = &body.display_name {
         ctx.store.set_display_name(id, name)?;
     }
@@ -350,9 +416,12 @@ pub async fn update_account(
             _ => return Err(ApiError::bad_request("role must be admin or user")),
         };
         if role != acc.role {
-            not_yourself(&user, id, "change the role of")?;
+            not_yourself(user, id, "change the role of")?;
             ctx.store.set_role(id, role)?;
-            if role != Role::Admin {
+            if role == Role::Admin {
+                // A server admin manages every domain already.
+                ctx.store.set_managed_domains(id, &[])?;
+            } else {
                 ctx.store.delete_admin_api_keys_of(id)?;
             }
             user.audit(
@@ -365,7 +434,7 @@ pub async fn update_account(
     if let Some(disabled) = body.disabled
         && disabled != acc.disabled
     {
-        not_yourself(&user, id, "turn off")?;
+        not_yourself(user, id, "turn off")?;
         ctx.store.set_disabled(id, disabled)?;
         let action = if disabled {
             "account turned off"
@@ -389,11 +458,12 @@ pub async fn update_account(
 
 pub async fn delete_account(
     State(ctx): State<Arc<WebContext>>,
-    Admin(user): Admin,
+    m: Manager,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
-    let acc = target(&ctx, id)?;
-    not_yourself(&user, id, "delete")?;
+    let acc = managed_target(&ctx, &m, id)?;
+    let user = &m.user;
+    not_yourself(user, id, "delete")?;
     ctx.store.delete_account_by_id(id)?;
     user.audit(&ctx, "account deleted", &acc.address);
     Ok(ok())
@@ -408,11 +478,12 @@ pub struct ResetPassword {
 /// everywhere.
 pub async fn reset_password(
     State(ctx): State<Arc<WebContext>>,
-    Admin(user): Admin,
+    m: Manager,
     Path(id): Path<i64>,
     Json(body): Json<ResetPassword>,
 ) -> ApiResult<Json<Value>> {
-    let acc = target(&ctx, id)?;
+    let acc = managed_target(&ctx, &m, id)?;
+    let user = &m.user;
     let (password, generated) = match body.password.filter(|p| !p.is_empty()) {
         Some(p) => {
             check_new_password(&p)?;
@@ -439,10 +510,11 @@ pub async fn reset_password(
 /// off and signs them out everywhere.
 pub async fn reset_2fa(
     State(ctx): State<Arc<WebContext>>,
-    Admin(user): Admin,
+    m: Manager,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Value>> {
-    let acc = target(&ctx, id)?;
+    let acc = managed_target(&ctx, &m, id)?;
+    let user = &m.user;
     ctx.store.set_totp_secret(id, None)?;
     for p in ctx.store.passkeys(id)? {
         ctx.store.delete_passkey(id, p.id)?;
@@ -452,14 +524,12 @@ pub async fn reset_2fa(
     Ok(ok())
 }
 
-pub async fn aliases(
-    State(ctx): State<Arc<WebContext>>,
-    Admin(_): Admin,
-) -> ApiResult<Json<Value>> {
+pub async fn aliases(State(ctx): State<Arc<WebContext>>, m: Manager) -> ApiResult<Json<Value>> {
     let list: Vec<Value> = ctx
         .store
         .aliases()?
         .into_iter()
+        .filter(|a| m.manages_address(&a.address))
         .map(|a| json!({ "address": a.address, "target": a.target }))
         .collect();
     Ok(Json(json!(list)))
@@ -473,9 +543,11 @@ pub struct NewAlias {
 
 pub async fn add_alias(
     State(ctx): State<Arc<WebContext>>,
-    Admin(user): Admin,
+    m: Manager,
     Json(body): Json<NewAlias>,
 ) -> ApiResult<Json<Value>> {
+    m.check_domain(rexmail_store::domain_of(body.address.trim()), "domain")?;
+    let user = &m.user;
     ctx.store
         .add_alias(body.address.trim(), body.target.trim())?;
     user.audit(
@@ -488,12 +560,67 @@ pub async fn add_alias(
 
 pub async fn delete_alias(
     State(ctx): State<Arc<WebContext>>,
-    Admin(user): Admin,
+    m: Manager,
     Path(address): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    m.check_domain(rexmail_store::domain_of(&address), "alias")?;
+    let user = &m.user;
     ctx.store.delete_alias(&address)?;
     user.audit(&ctx, "alias removed", &address);
     Ok(ok())
+}
+
+#[derive(Deserialize)]
+pub struct ManagedDomains {
+    domains: Vec<String>,
+}
+
+/// Makes an account a domain admin for the domains given, or no longer
+/// one with an empty list. Only for plain accounts: a server admin
+/// manages every domain already.
+pub async fn set_managed_domains(
+    State(ctx): State<Arc<WebContext>>,
+    Admin(user): Admin,
+    Path(id): Path<i64>,
+    Json(body): Json<ManagedDomains>,
+) -> ApiResult<Json<Value>> {
+    let acc = target(&ctx, id)?;
+    let mut domains: Vec<String> = body
+        .domains
+        .iter()
+        .map(|d| d.trim().trim_end_matches('.').to_lowercase())
+        .filter(|d| !d.is_empty())
+        .collect();
+    domains.sort();
+    domains.dedup();
+    if !domains.is_empty() && acc.role == Role::Admin {
+        return Err(ApiError::bad_request(
+            "a server admin already manages every domain",
+        ));
+    }
+    if domains.len() > 1000 {
+        return Err(ApiError::bad_request("too many domains"));
+    }
+    if ctx.store.resource(id)?.is_some() && !domains.is_empty() {
+        return Err(ApiError::bad_request(
+            "a resource account can't manage domains",
+        ));
+    }
+    match ctx.store.set_managed_domains(id, &domains) {
+        Err(rexmail_store::StoreError::NotFound(d)) => {
+            return Err(ApiError::bad_request(format!(
+                "{d} isn't a domain of this server"
+            )));
+        }
+        r => r?,
+    }
+    let detail = if domains.is_empty() {
+        format!("{} no longer manages any domain", acc.address)
+    } else {
+        format!("{} manages {}", acc.address, domains.join(", "))
+    };
+    user.audit(&ctx, "domain admin changed", &detail);
+    Ok(Json(json!({ "manages": domains })))
 }
 
 #[derive(Deserialize)]

@@ -254,6 +254,86 @@ impl FromRequestParts<Arc<WebContext>> for Admin {
     }
 }
 
+/// Someone who manages accounts and aliases: a full admin, or a domain
+/// admin who manages only some domains. API keys always act as full
+/// admins, since only full admins can make keys with admin scopes.
+pub struct Manager {
+    pub user: User,
+    /// `None` for a full admin.
+    pub domains: Option<Vec<String>>,
+}
+
+impl Manager {
+    pub fn is_full(&self) -> bool {
+        self.domains.is_none()
+    }
+
+    pub fn manages(&self, domain: &str) -> bool {
+        match &self.domains {
+            None => true,
+            Some(list) => list.iter().any(|d| d.eq_ignore_ascii_case(domain)),
+        }
+    }
+
+    pub fn manages_address(&self, address: &str) -> bool {
+        self.manages(rexmail_store::domain_of(address))
+    }
+
+    /// Refuses a domain this manager doesn't look after, as if it weren't
+    /// there, so a domain admin learns nothing about other domains.
+    pub fn check_domain(&self, domain: &str, what: &str) -> Result<(), ApiError> {
+        if self.manages(domain) {
+            Ok(())
+        } else {
+            Err(ApiError::not_found(what))
+        }
+    }
+
+    pub fn require_full(&self) -> Result<(), ApiError> {
+        if self.is_full() {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                axum::http::StatusCode::FORBIDDEN,
+                "only a server admin can do this",
+            ))
+        }
+    }
+}
+
+impl FromRequestParts<Arc<WebContext>> for Manager {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<WebContext>,
+    ) -> Result<Self, Self::Rejection> {
+        if bearer(&parts.headers).is_some() {
+            let Admin(user) = Admin::from_request_parts(parts, state).await?;
+            return Ok(Manager {
+                user,
+                domains: None,
+            });
+        }
+        let user = User::from_request_parts(parts, state).await?;
+        if user.is_admin() {
+            return Ok(Manager {
+                user,
+                domains: None,
+            });
+        }
+        let id = user.info.id;
+        let domains = state.store.run(move |s| s.managed_domains(id)).await?;
+        if domains.is_empty() {
+            return Err(ApiError::forbidden());
+        }
+        Ok(Manager {
+            user,
+            domains: Some(domains),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

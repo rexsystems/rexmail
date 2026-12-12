@@ -60,6 +60,8 @@ const MIGRATIONS: &[&str] = &[
     crate::tls::MIGRATION,
     // 9: domain limits, sending limits and quota warnings.
     crate::quota::MIGRATION,
+    // 10: domain admins and resource accounts.
+    crate::delegation::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

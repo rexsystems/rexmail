@@ -19,13 +19,25 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { useIsServerAdmin } from "@/lib/session";
 import { api, type Domain } from "@/lib/api";
 import { date } from "@/lib/format";
 
 export function DomainsPage() {
   const client = useQueryClient();
-  const { data, isLoading } = useQuery({ queryKey: ["domains"], queryFn: () => api.get<Domain[]>("/domains") });
+  const full = useIsServerAdmin();
+  const { data, isLoading } = useQuery({
+    queryKey: ["domains"],
+    queryFn: () => api.get<Domain[]>("/domains"),
+  });
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [removing, setRemoving] = useState<Domain | null>(null);
@@ -54,8 +66,15 @@ export function DomainsPage() {
 
   return (
     <>
-      <PageHeader title="Domains" description="The domains this server receives mail for. Each one needs a few DNS records.">
-        {!adding && (
+      <PageHeader
+        title="Domains"
+        description={
+          full
+            ? "The domains this server receives mail for. Each one needs a few DNS records."
+            : "The domains you manage on this server. Each one needs a few DNS records."
+        }
+      >
+        {full && !adding && (
           <Button onClick={() => setAdding(true)}>
             <PlusIcon />
             Add domain
@@ -73,12 +92,23 @@ export function DomainsPage() {
         >
           <div className="min-w-64 flex-1 space-y-2">
             <Label htmlFor="domain">Domain name</Label>
-            <Input id="domain" autoFocus placeholder="example.com" value={name} onChange={(e) => setName(e.target.value)} required />
+            <Input
+              id="domain"
+              autoFocus
+              placeholder="example.com"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+            />
           </div>
           <Button type="submit" disabled={add.isPending}>
             Add
           </Button>
-          <Button type="button" variant="ghost" onClick={() => setAdding(false)}>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => setAdding(false)}
+          >
             Cancel
           </Button>
         </form>
@@ -87,7 +117,9 @@ export function DomainsPage() {
       {isLoading ? (
         <Skeleton className="h-40 w-full" />
       ) : !data?.length ? (
-        <Empty title="No domains yet">Add the domain your addresses end in, such as example.com.</Empty>
+        <Empty title="No domains yet">
+          Add the domain your addresses end in, such as example.com.
+        </Empty>
       ) : (
         <div className="overflow-hidden rounded-lg border bg-card">
           <Table>
@@ -104,20 +136,41 @@ export function DomainsPage() {
               {data.map((d) => (
                 <TableRow key={d.name}>
                   <TableCell>
-                    <Link to={`/domains/${encodeURIComponent(d.name)}`} className="font-medium hover:underline">
+                    <Link
+                      to={`/domains/${encodeURIComponent(d.name)}`}
+                      className="font-medium hover:underline"
+                    >
                       {d.name}
                     </Link>
                   </TableCell>
-                  <TableCell className="text-right tabular-nums">{d.accounts}</TableCell>
-                  <TableCell className="text-right tabular-nums">{d.aliases}</TableCell>
-                  <TableCell className="text-muted-foreground">{date(d.created_at)}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {d.accounts}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {d.aliases}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {date(d.created_at)}
+                  </TableCell>
                   <TableCell>
                     <div className="flex justify-end gap-1">
-                      <Button variant="ghost" size="icon-sm" aria-label={`Remove ${d.name}`} title="Remove" onClick={() => setRemoving(d)}>
-                        <Trash2Icon />
-                      </Button>
+                      {full && (
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Remove ${d.name}`}
+                          title="Remove"
+                          onClick={() => setRemoving(d)}
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      )}
                       <Button variant="ghost" size="icon-sm" asChild>
-                        <Link to={`/domains/${encodeURIComponent(d.name)}`} aria-label={`DNS for ${d.name}`} title="DNS records">
+                        <Link
+                          to={`/domains/${encodeURIComponent(d.name)}`}
+                          aria-label={`DNS for ${d.name}`}
+                          title="DNS records"
+                        >
                           <ChevronRightIcon />
                         </Link>
                       </Button>
@@ -130,17 +183,24 @@ export function DomainsPage() {
         </div>
       )}
 
-      <AlertDialog open={removing !== null} onOpenChange={(o) => !o && setRemoving(null)}>
+      <AlertDialog
+        open={removing !== null}
+        onOpenChange={(o) => !o && setRemoving(null)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove {removing?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              The server stops taking mail for this domain. Domains that still have accounts or aliases can't be removed.
+              The server stops taking mail for this domain. Domains that still
+              have accounts or aliases can't be removed.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep it</AlertDialogCancel>
-            <AlertDialogAction destructive onClick={() => removing && remove.mutate(removing.name)}>
+            <AlertDialogAction
+              destructive
+              onClick={() => removing && remove.mutate(removing.name)}
+            >
               Remove domain
             </AlertDialogAction>
           </AlertDialogFooter>

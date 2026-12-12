@@ -42,6 +42,7 @@ pub fn me_json(ctx: &WebContext, info: &AccountInfo) -> ApiResult<Value> {
         "address": info.address,
         "display_name": info.display_name,
         "role": info.role.as_str(),
+        "manages": ctx.store.managed_domains(info.id)?,
         "totp": info.totp,
         "passkeys": passkeys,
         "passkeys_available": ctx.webauthn.is_some(),
