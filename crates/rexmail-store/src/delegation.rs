@@ -219,6 +219,18 @@ impl Store {
         Ok(())
     }
 
+    /// Turns a resource back into a plain account and forgets its
+    /// bookings.
+    pub fn clear_resource(&self, account_id: i64) -> Result<()> {
+        let conn = self.conn();
+        conn.execute("DELETE FROM resources WHERE account_id = ?1", [account_id])?;
+        conn.execute(
+            "DELETE FROM resource_bookings WHERE account_id = ?1",
+            [account_id],
+        )?;
+        Ok(())
+    }
+
     /// Every resource account by id.
     pub fn resources(&self) -> Result<Vec<(i64, Resource)>> {
         let ids: Vec<i64> = {

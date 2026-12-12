@@ -4,6 +4,7 @@ import {
   GaugeIcon,
   LockIcon,
   ActivityIcon,
+  DoorOpenIcon,
   ArchiveIcon,
   AtSignIcon,
   EllipsisIcon,
@@ -62,6 +63,7 @@ const adminLinks = [
   { to: "/domains", label: "Domains", icon: GlobeIcon },
   { to: "/accounts", label: "Accounts", icon: UsersIcon },
   { to: "/aliases", label: "Aliases", icon: AtSignIcon },
+  { to: "/resources", label: "Rooms and equipment", icon: DoorOpenIcon },
   { to: "/relays", label: "Relay hosts", icon: WaypointsIcon },
   { to: "/limits", label: "Quotas and limits", icon: GaugeIcon },
   { to: "/tls", label: "TLS between servers", icon: LockIcon },
@@ -71,7 +73,7 @@ const adminLinks = [
 
 /** What a domain admin gets: their domains, accounts and aliases. */
 const domainAdminLinks = adminLinks.filter((l) =>
-  ["/domains", "/accounts", "/aliases", "/limits"].includes(l.to),
+  ["/domains", "/accounts", "/aliases", "/resources", "/limits"].includes(l.to),
 );
 
 const roleIcons: Record<Role, typeof InboxIcon> = {

@@ -24,6 +24,7 @@ import { MailPage } from "@/pages/mail";
 import { OverviewPage } from "@/pages/overview";
 import { RelaysPage } from "@/pages/relays";
 import { LimitsPage } from "@/pages/limits";
+import { ResourcesPage } from "@/pages/resources";
 import { TlsPage } from "@/pages/tls";
 import { SecurityPage } from "@/pages/security";
 import { QuarantinePage, SpamAdminPage, SpamPage } from "@/pages/spam";
@@ -95,6 +96,7 @@ export function App() {
             <Route path="domains/:name" element={<DomainDnsPage />} />
             <Route path="accounts" element={<AccountsPage />} />
             <Route path="aliases" element={<AliasesPage />} />
+            <Route path="resources" element={<ResourcesPage />} />
             <Route path="limits" element={<LimitsPage />} />
           </>
         )}

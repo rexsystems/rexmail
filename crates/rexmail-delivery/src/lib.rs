@@ -16,7 +16,9 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use tokio::sync::Notify;
-use tracing::info;
+use tracing::{info, warn};
+
+mod booking;
 
 /// Hands accepted mail to mailboxes and the queue.
 pub struct Delivery {
@@ -249,6 +251,7 @@ impl Delivery {
         message: &[u8],
         sign_as: Option<&str>,
         spam: Option<&SpamCheck>,
+        sender: Option<i64>,
     ) -> rexmail_store::Result<(usize, usize)> {
         // DKIM only matters to other servers, so only mail leaving this
         // server is signed.
@@ -267,7 +270,7 @@ impl Delivery {
         let mut local = format!("Return-Path: <{mail_from}>\r\n").into_bytes();
         local.extend_from_slice(received.as_bytes());
         local.extend_from_slice(message);
-        let counts = self.deliver(st, mail_from, rcpts, &local, &outbound, spam)?;
+        let counts = self.deliver_at(st, mail_from, rcpts, &local, &outbound, spam, sender, 0)?;
         if counts.1 > 0 {
             self.queue_wake.notify_one();
         }
@@ -287,10 +290,11 @@ impl Delivery {
         outbound: &[u8],
         spam: Option<&SpamCheck>,
     ) -> rexmail_store::Result<(usize, usize)> {
-        self.deliver_at(st, mail_from, rcpts, local, outbound, spam, 0)
+        self.deliver_at(st, mail_from, rcpts, local, outbound, spam, None, 0)
     }
 
-    /// `deliver`, `depth` forwards deep.
+    /// `deliver`, `depth` forwards deep. `sender` is the account that
+    /// signed in to send the message, if one did.
     #[allow(clippy::too_many_arguments)]
     fn deliver_at(
         &self,
@@ -300,6 +304,7 @@ impl Delivery {
         local: &[u8],
         outbound: &[u8],
         spam: Option<&SpamCheck>,
+        sender: Option<i64>,
         depth: u8,
     ) -> rexmail_store::Result<(usize, usize)> {
         let mut accounts: Vec<i64> = Vec::new();
@@ -332,6 +337,11 @@ impl Delivery {
                     }
                     continue;
                 }
+                if let Some(from) = sender
+                    && depth == 0
+                {
+                    self.answer_invitation(st, *id, from, local);
+                }
                 let junk = matches!(to, Destination::Junk);
                 self.apply_rules(st, *id, mail_from, local, &blob, junk, spam, depth)?;
                 self.warn_about_quota(st, *id)?;
@@ -344,6 +354,32 @@ impl Delivery {
             }
         }
         Ok((accounts.len(), remote.len()))
+    }
+
+    /// Lets a resource account answer a meeting invitation. A failure
+    /// here never stops the message from arriving.
+    fn answer_invitation(&self, st: &Store, account_id: i64, sender: i64, message: &[u8]) {
+        let resource = match st.resource(account_id) {
+            Ok(Some(r)) => r,
+            Ok(None) => return,
+            Err(e) => {
+                warn!("can't read resource {account_id}: {e}");
+                return;
+            }
+        };
+        let answer = booking::answer(st, &self.hostname, account_id, &resource, sender, message)
+            .and_then(|r| {
+                if let Some((to, reply)) = r {
+                    let mut m = b"Return-Path: <>\r\n".to_vec();
+                    m.extend_from_slice(&reply);
+                    let blob = st.put_blob(&m)?;
+                    st.deliver_to_inbox(to, &blob, m.len() as u32)?;
+                }
+                Ok(())
+            });
+        if let Err(e) = answer {
+            warn!("resource {account_id} couldn't answer an invitation: {e}");
+        }
     }
 
     /// Tells an account in its inbox when its mailbox reaches 90% and
@@ -478,6 +514,7 @@ impl Delivery {
                         &local_copy,
                         &msg,
                         None,
+                        None,
                         depth + 1,
                     )?;
                     queued |= r > 0;
@@ -579,6 +616,7 @@ impl Delivery {
                     &p.message,
                     p.sign_as.as_deref(),
                     None,
+                    Some(account_id),
                 )?;
                 st.record_send(account_id, remote)?;
                 let mut sent_uid = None;
@@ -809,6 +847,7 @@ mod tests {
             b"From: carol@example.org\r\nSubject: loop\r\n\r\nhi\r\n",
             None,
             None,
+            None,
         )
         .unwrap();
         // Alice forwards to Bob, Bob back to Alice, who sees her own
@@ -873,5 +912,115 @@ mod tests {
             })
             .count();
         assert_eq!(notices, 2, "one at 90% and one when full");
+    }
+
+    fn invite(uid: &str, start: &str, end: &str, method: &str) -> Vec<u8> {
+        format!(
+            "From: alice@example.com\r\nTo: room@example.com\r\nSubject: Planning\r\n\
+             MIME-Version: 1.0\r\nContent-Type: text/calendar; method={method}; charset=utf-8\r\n\r\n\
+             BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:{method}\r\nBEGIN:VEVENT\r\nUID:{uid}\r\n\
+             DTSTART:{start}\r\nDTEND:{end}\r\nSUMMARY:Planning\r\n\
+             ORGANIZER:mailto:alice@example.com\r\nATTENDEE:mailto:room@example.com\r\n\
+             END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        .into_bytes()
+    }
+
+    fn replies(st: &Store, account: i64) -> Vec<String> {
+        let inbox = st.mailbox(account, "INBOX").unwrap().unwrap();
+        st.messages(inbox.id)
+            .unwrap()
+            .iter()
+            .map(|m| String::from_utf8(st.read_blob(&m.blob).unwrap()).unwrap())
+            .filter(|m| m.contains("METHOD:REPLY"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn rooms_answer_invitations() {
+        let (_d, dl, a, b) = setup();
+        let st = dl.store.clone();
+        let room = st.create_account("room@example.com", "x").unwrap().id;
+        st.set_resource(
+            room,
+            &rexmail_store::Resource {
+                kind: rexmail_store::ResourceKind::Room,
+                booking: rexmail_store::Booking::AcceptIfFree,
+                capacity: 6,
+            },
+        )
+        .unwrap();
+        let send = |from: i64, m: Vec<u8>| {
+            let dl = dl.clone();
+            async move {
+                dl.submit(from, vec!["room@example.com".into()], m, "HTTPSA", false)
+                    .await
+                    .unwrap()
+            }
+        };
+        send(
+            a,
+            invite("m1", "20301010T090000Z", "20301010T100000Z", "REQUEST"),
+        )
+        .await;
+        let r = replies(&st, a);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].contains("PARTSTAT=ACCEPTED"), "{}", r[0]);
+        assert!(r[0].contains("Return-Path: <>"));
+        // The room keeps the invitation too.
+        let inbox = st.mailbox(room, "INBOX").unwrap().unwrap();
+        assert_eq!(st.messages(inbox.id).unwrap().len(), 1);
+
+        // Overlapping: declined.
+        send(
+            a,
+            invite("m2", "20301010T093000Z", "20301010T103000Z", "REQUEST"),
+        )
+        .await;
+        let r = replies(&st, a);
+        assert_eq!(r.len(), 2);
+        assert!(r[1].contains("PARTSTAT=DECLINED"));
+
+        // Bob can't book in Alice's name: no answer, no booking.
+        let forged = String::from_utf8(invite(
+            "m3",
+            "20301011T090000Z",
+            "20301011T100000Z",
+            "REQUEST",
+        ))
+        .unwrap()
+        .replacen("From: alice@", "From: bob@", 1);
+        send(b, forged.into_bytes()).await;
+        assert!(replies(&st, b).is_empty());
+        assert_eq!(replies(&st, a).len(), 2);
+        assert_eq!(st.resource_bookings(room, 0).unwrap().len(), 1);
+
+        // Mail from outside, with no signed-in sender, isn't answered.
+        dl.finish(
+            &st,
+            "alice@example.com",
+            &[Recipient::Local(room)],
+            "Received: test\r\n",
+            &invite("m4", "20301012T090000Z", "20301012T100000Z", "REQUEST"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(st.resource_bookings(room, 0).unwrap().len(), 1);
+
+        // Cancelling frees the time.
+        send(
+            a,
+            invite("m1", "20301010T090000Z", "20301010T100000Z", "CANCEL"),
+        )
+        .await;
+        assert!(st.resource_bookings(room, 0).unwrap().is_empty());
+        send(
+            a,
+            invite("m2", "20301010T093000Z", "20301010T103000Z", "REQUEST"),
+        )
+        .await;
+        assert!(replies(&st, a)[2].contains("PARTSTAT=ACCEPTED"));
     }
 }

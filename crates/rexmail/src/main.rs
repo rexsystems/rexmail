@@ -533,7 +533,8 @@ fn listener_list(config: &Config) -> Vec<(String, std::net::SocketAddr)> {
 
 /// Hourly cleanup: expired panel sessions, uploads nobody used, old
 /// change history, expired records of whom an away reply went to,
-/// MTA-STS policies past their max_age and sends older than a day.
+/// MTA-STS policies past their max_age, sends older than a day and room
+/// bookings that ended a month ago.
 async fn maintenance(store: Store) {
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {
@@ -543,6 +544,7 @@ async fn maintenance(store: Store) {
                 st.sieve_seen_expire()?;
                 st.mta_sts_expire()?;
                 st.send_events_expire()?;
+                st.resource_bookings_expire()?;
                 Ok((
                     st.delete_expired_sessions()?,
                     // Uploads live a day, as RFC 8620 suggests at least an hour.

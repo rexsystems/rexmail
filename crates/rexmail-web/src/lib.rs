@@ -25,6 +25,7 @@ mod jmap;
 mod limits;
 mod mail;
 mod me;
+mod resources;
 mod rules;
 mod server;
 mod session;
@@ -258,6 +259,12 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         )
         .route("/accounts/{id}/password", post(admin::reset_password))
         .route("/accounts/{id}/manages", put(admin::set_managed_domains))
+        .route("/resources", get(resources::list).post(resources::create))
+        .route(
+            "/accounts/{id}/resource",
+            put(resources::set).delete(resources::clear),
+        )
+        .route("/accounts/{id}/bookings", get(resources::bookings))
         .route("/accounts/{id}/reset-2fa", post(admin::reset_2fa))
         .route("/aliases", get(admin::aliases).post(admin::add_alias))
         .route("/aliases/{address}", delete(admin::delete_alias))

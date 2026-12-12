@@ -266,6 +266,14 @@ export function AccountsPage() {
                           >
                             Domain admin
                           </Badge>
+                        ) : a.resource ? (
+                          <Badge variant="outline">
+                            {a.resource.kind === "room"
+                              ? "Room"
+                              : a.resource.kind === "equipment"
+                                ? "Equipment"
+                                : "Resource"}
+                          </Badge>
                         ) : (
                           <Badge variant="outline">User</Badge>
                         )}

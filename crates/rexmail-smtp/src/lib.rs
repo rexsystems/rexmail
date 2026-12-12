@@ -775,6 +775,7 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
                 &body,
                 sign_as.as_deref(),
                 spam_check.as_ref(),
+                account,
             )?;
             if let Some(id) = account {
                 st.record_send(id, remote)?;

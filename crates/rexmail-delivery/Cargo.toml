@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+jiff = { version = "1.1.1", features = ["tzdb-bundle-always"] }
+mail-parser = "1.0.4"
 rexmail-mailauth = { version = "0.1.0", path = "../rexmail-mailauth" }
 rexmail-rules = { version = "0.1.0", path = "../rexmail-rules" }
 rexmail-store = { version = "0.1.0", path = "../rexmail-store" }

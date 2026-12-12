@@ -414,3 +414,108 @@ async fn domain_admins_manage_only_their_domains() {
     assert!(p.store.managed_domains(dana).unwrap().is_empty());
     let _ = p.bob;
 }
+
+#[tokio::test]
+async fn rooms_and_equipment() {
+    let p = start().await;
+    let admin = client();
+    assert_eq!(
+        login(&admin, &p, "admin@x.org", "admin password 1").await.0,
+        200
+    );
+    let (_, all) = call(&admin, &p, "GET", "/api/accounts", json!(null)).await;
+    let dana = id_of(&all, "dana@x.org");
+    call(
+        &admin,
+        &p,
+        "PUT",
+        &format!("/api/accounts/{dana}/manages"),
+        json!({ "domains": ["x.org"] }),
+    )
+    .await;
+    let d = client();
+    assert_eq!(login(&d, &p, "dana@x.org", "long password 1").await.0, 200);
+
+    let room = json!({ "address": "room1@x.org", "display_name": "Room 1", "kind": "room", "booking": "accept_if_free", "capacity": 8 });
+    let (s, v) = call(&d, &p, "POST", "/api/resources", room).await;
+    assert_eq!(s, 200, "{v}");
+    let id = v["id"].as_i64().unwrap();
+    assert_eq!(
+        (v["kind"].clone(), v["capacity"].clone()),
+        (json!("room"), json!(8))
+    );
+    let other = json!({ "address": "room1@y.org", "display_name": "Room", "kind": "room", "booking": "manual" });
+    assert_eq!(call(&d, &p, "POST", "/api/resources", other).await.0, 404);
+    let bad = json!({ "address": "room2@x.org", "display_name": "Room", "kind": "castle", "booking": "manual" });
+    assert_eq!(call(&d, &p, "POST", "/api/resources", bad).await.0, 400);
+
+    let (_, v) = call(&admin, &p, "GET", "/api/accounts", json!(null)).await;
+    let row = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(row["resource"]["booking"], "accept_if_free");
+    // A projector seats nobody.
+    let (s, v) = call(
+        &d,
+        &p,
+        "PUT",
+        &format!("/api/accounts/{id}/resource"),
+        json!({ "kind": "equipment", "booking": "accept", "capacity": 5 }),
+    )
+    .await;
+    assert_eq!((s, v["capacity"].clone()), (200, json!(0)));
+    let (s, v) = call(&d, &p, "GET", "/api/resources", json!(null)).await;
+    assert_eq!((s, v.as_array().unwrap().len()), (200, 1));
+    let (s, v) = call(
+        &d,
+        &p,
+        "GET",
+        &format!("/api/accounts/{id}/bookings"),
+        json!(null),
+    )
+    .await;
+    assert_eq!((s, v), (200, json!([])));
+    // A resource doesn't manage domains.
+    assert_eq!(
+        call(
+            &admin,
+            &p,
+            "PUT",
+            &format!("/api/accounts/{id}/manages"),
+            json!({ "domains": ["x.org"] })
+        )
+        .await
+        .0,
+        400
+    );
+    // Nor can an admin become one.
+    assert_eq!(
+        call(
+            &d,
+            &p,
+            "PUT",
+            &format!("/api/accounts/{dana}/resource"),
+            json!({ "kind": "room", "booking": "manual" })
+        )
+        .await
+        .0,
+        403
+    );
+    assert_eq!(
+        call(
+            &d,
+            &p,
+            "DELETE",
+            &format!("/api/accounts/{id}/resource"),
+            json!(null)
+        )
+        .await
+        .0,
+        200
+    );
+    assert!(p.store.resource(id).unwrap().is_none());
+}
