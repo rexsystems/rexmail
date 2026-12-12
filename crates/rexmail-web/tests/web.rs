@@ -774,3 +774,58 @@ async fn webmail_reads_sends_moves_and_deletes() {
     .await;
     assert_eq!(s, 204);
 }
+
+#[tokio::test]
+async fn app_passwords_are_shown_once_and_never_open_the_panel() {
+    let p = start().await;
+    let admin = client();
+    assert_eq!(
+        login(&admin, &p, "admin@x.org", "admin password 1").await.0,
+        200
+    );
+    let (s, made) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/me/app-passwords",
+        json!({ "name": "Thunderbird", "protocols": ["imap", "smtp"] }),
+    )
+    .await;
+    assert_eq!(s, 200, "{made}");
+    let secret = made["password"].as_str().unwrap().to_owned();
+    assert_eq!(secret.len(), 24);
+
+    let (s, list) = call(&admin, &p, "GET", "/api/me/app-passwords", Value::Null).await;
+    assert_eq!(s, 200);
+    assert_eq!(list["required"], false);
+    let items = list["app_passwords"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(items[0].get("password").is_none(), "shown only once");
+    assert_eq!(items[0]["protocols"], json!(["imap", "smtp"]));
+
+    // An app password is not the panel password.
+    assert_eq!(login(&client(), &p, "admin@x.org", &secret).await.0, 401);
+
+    let (s, _) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/me/app-passwords",
+        json!({ "name": "x", "protocols": ["ftp"] }),
+    )
+    .await;
+    assert_eq!(s, 400);
+
+    let id = items[0]["id"].as_i64().unwrap();
+    let (s, _) = call(
+        &admin,
+        &p,
+        "DELETE",
+        &format!("/api/me/app-passwords/{id}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(s, 200);
+    let (_, list) = call(&admin, &p, "GET", "/api/me/app-passwords", Value::Null).await;
+    assert!(list["app_passwords"].as_array().unwrap().is_empty());
+}

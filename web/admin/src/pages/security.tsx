@@ -1,5 +1,5 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { KeyRoundIcon, LoaderCircleIcon, Trash2Icon } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { KeyRoundIcon, LoaderCircleIcon, MonitorSmartphoneIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -26,6 +26,7 @@ export function SecurityPage() {
         <PasswordSection />
         <TotpSection me={me} />
         <PasskeySection me={me} />
+        <AppPasswordSection />
       </div>
     </>
   );
@@ -81,7 +82,7 @@ function PasswordSection() {
   });
   const mismatch = again.length > 0 && next !== again;
   return (
-    <Section title="Password" description="Used by mail apps and for this panel. At least 12 characters; changing it signs you out everywhere else.">
+    <Section title="Password" description="Used for this panel, and by mail apps until you turn on a second step. At least 12 characters; changing it signs you out everywhere else.">
       <form
         className="grid max-w-md gap-4"
         onSubmit={(e) => {
@@ -325,6 +326,146 @@ function PasskeySection({ me }: { me: Me }) {
                 <p className="text-xs text-muted-foreground">
                   Added {date(p.created_at)}
                   {p.last_used ? ` · last used ${ago(p.last_used)}` : " · not used yet"}
+                </p>
+              </div>
+              <Button variant="ghost" size="icon-sm" aria-label={`Remove ${p.name}`} title="Remove" onClick={() => remove.mutate(p.id)}>
+                <Trash2Icon />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
+type Protocol = "imap" | "smtp" | "jmap" | "dav";
+
+interface AppPassword {
+  id: number;
+  name: string;
+  protocols: Protocol[];
+  created_at: number;
+  last_used: number;
+  last_ip: string;
+}
+
+const protocolNames: Record<Protocol, string> = {
+  imap: "Reading mail (IMAP)",
+  smtp: "Sending mail (SMTP)",
+  jmap: "JMAP and the API",
+  dav: "Calendars and contacts",
+};
+
+function AppPasswordSection() {
+  const client = useQueryClient();
+  const list = useQuery({
+    queryKey: ["app-passwords"],
+    queryFn: () => api.get<{ app_passwords: AppPassword[]; required: boolean }>("/me/app-passwords"),
+  });
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const [protocols, setProtocols] = useState<Protocol[]>(["imap", "smtp"]);
+  const [made, setMade] = useState<{ name: string; password: string } | null>(null);
+
+  const add = useMutation({
+    mutationFn: () => api.post<AppPassword & { password: string }>("/me/app-passwords", { name: name.trim(), protocols }),
+    onSuccess: (p) => {
+      setMade({ name: p.name, password: p.password });
+      setAdding(false);
+      setName("");
+      client.invalidateQueries({ queryKey: ["app-passwords"] });
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api.del(`/me/app-passwords/${id}`),
+    onSuccess: () => {
+      toast.success("App password removed. Apps using it are signed out.");
+      client.invalidateQueries({ queryKey: ["app-passwords"] });
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  const required = list.data?.required ?? false;
+  const items = list.data?.app_passwords ?? [];
+  const toggle = (p: Protocol, on: boolean) => setProtocols((cur) => (on ? [...cur, p] : cur.filter((x) => x !== p)));
+
+  return (
+    <Section
+      title="App passwords"
+      description={
+        required
+          ? "You sign in with a second step, so mail apps need an app password instead of your password. Make one for each app, so you can remove one without touching the others."
+          : "A separate password for each mail app, so you can remove one without changing your own. Once you turn on a second step, mail apps can only use these."
+      }
+      action={
+        !adding && !made ? (
+          <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
+            <PlusIcon />
+            New app password
+          </Button>
+        ) : undefined
+      }
+    >
+      {made && (
+        <div className="mb-4 rounded-lg border border-primary/30 bg-primary/[0.04] p-4">
+          <p className="text-sm font-medium">Your app password for {made.name}</p>
+          <div className="mt-3 flex items-center gap-2">
+            <code className="rounded-md border bg-card px-3 py-2 font-mono text-base tracking-wider">{made.password}</code>
+            <CopyButton value={made.password} />
+          </div>
+          <p className="mt-3 text-xs text-muted-foreground">
+            Type it in the app where it asks for your password. It's shown only now; if you lose it, remove it and make a new one.
+          </p>
+          <Button className="mt-3" size="sm" variant="outline" onClick={() => setMade(null)}>
+            Done
+          </Button>
+        </div>
+      )}
+      {adding && (
+        <form
+          className="mb-4 grid max-w-md gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            add.mutate();
+          }}
+        >
+          <div className="space-y-2">
+            <Label htmlFor="app-name">Which app or device is it for?</Label>
+            <Input id="app-name" autoFocus required maxLength={80} placeholder="Thunderbird on the laptop" value={name} onChange={(e) => setName(e.target.value)} />
+          </div>
+          <fieldset className="space-y-2">
+            <legend className="mb-2 text-sm font-medium">It may be used for</legend>
+            {(Object.keys(protocolNames) as Protocol[]).map((p) => (
+              <label key={p} className="flex items-center gap-2 text-sm">
+                <input type="checkbox" className="size-4 accent-primary" checked={protocols.includes(p)} onChange={(e) => toggle(p, e.target.checked)} />
+                {protocolNames[p]}
+              </label>
+            ))}
+          </fieldset>
+          <div className="flex gap-2">
+            <Button type="submit" disabled={add.isPending || !name.trim() || protocols.length === 0}>
+              Make password
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => setAdding(false)}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      )}
+      {items.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No app passwords yet.</p>
+      ) : (
+        <ul className="divide-y rounded-lg border bg-card">
+          {items.map((p) => (
+            <li key={p.id} className="flex items-center gap-4 px-4 py-3">
+              <MonitorSmartphoneIcon className="size-4 text-muted-foreground" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-medium">{p.name}</p>
+                <p className="text-xs text-muted-foreground">
+                  {p.protocols.map((x) => x.toUpperCase()).join(", ")} · added {date(p.created_at)}
+                  {p.last_used ? ` · last used ${ago(p.last_used)}${p.last_ip ? ` from ${p.last_ip}` : ""}` : " · not used yet"}
                 </p>
               </div>
               <Button variant="ghost" size="icon-sm" aria-label={`Remove ${p.name}`} title="Remove" onClick={() => remove.mutate(p.id)}>

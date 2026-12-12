@@ -287,3 +287,118 @@ pub async fn passkey_delete(
     user.audit(&ctx, "passkey removed", &id.to_string());
     Ok(Json(json!({ "status": "ok" })))
 }
+
+// ---------------------------------------------------------- app passwords
+
+/// 20 letters and digits from an alphabet without look-alikes: 100 bits.
+fn new_app_password() -> String {
+    const ALPHABET: &[u8; 32] = b"abcdefghjkmnpqrstuvwxyz234567890";
+    let mut b = [0u8; 20];
+    getrandom::fill(&mut b).expect("the system has no randomness");
+    let chars: Vec<char> = b
+        .iter()
+        .map(|x| ALPHABET[(*x & 31) as usize] as char)
+        .collect();
+    chars
+        .chunks(4)
+        .map(|c| c.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn app_password_json(p: &rexmail_store::AppPassword) -> Value {
+    json!({
+        "id": p.id,
+        "name": p.name,
+        "protocols": p.protocols.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+        "created_at": p.created_at,
+        "last_used": p.last_used,
+        "last_ip": p.last_ip,
+    })
+}
+
+pub async fn app_passwords(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+) -> ApiResult<Json<Value>> {
+    let list: Vec<Value> = ctx
+        .store
+        .app_passwords(user.info.id)?
+        .iter()
+        .map(app_password_json)
+        .collect();
+    let required = ctx.store.has_second_factor(user.info.id)?;
+    Ok(Json(json!({ "app_passwords": list, "required": required })))
+}
+
+#[derive(Deserialize)]
+pub struct NewAppPassword {
+    name: String,
+    protocols: Vec<String>,
+}
+
+/// Makes an app password and shows it once.
+pub async fn add_app_password(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(body): Json<NewAppPassword>,
+) -> ApiResult<Json<Value>> {
+    let name = body.name.trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        return Err(ApiError::bad_request(
+            "give it a name of up to 80 characters, like the app or device",
+        ));
+    }
+    let mut protocols = Vec::new();
+    for p in &body.protocols {
+        let p = rexmail_store::Protocol::parse(p)
+            .ok_or_else(|| ApiError::bad_request(format!("unknown protocol {p}")))?;
+        if !protocols.contains(&p) {
+            protocols.push(p);
+        }
+    }
+    if protocols.is_empty() {
+        return Err(ApiError::bad_request("pick what the app may use"));
+    }
+    if ctx.store.app_passwords(user.info.id)?.len() >= 50 {
+        return Err(ApiError::bad_request(
+            "you have 50 app passwords; remove some you no longer use",
+        ));
+    }
+    let secret = new_app_password();
+    let p = ctx
+        .store
+        .add_app_password(user.info.id, name, &secret, &protocols)?;
+    user.audit(&ctx, "app password added", name);
+    let mut out = app_password_json(&p);
+    out["password"] = json!(secret);
+    Ok(Json(out))
+}
+
+pub async fn delete_app_password(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let name = ctx
+        .store
+        .app_passwords(user.info.id)?
+        .into_iter()
+        .find(|p| p.id == id)
+        .map(|p| p.name)
+        .ok_or_else(|| ApiError::not_found("app password"))?;
+    ctx.store.delete_app_password(user.info.id, id)?;
+    user.audit(&ctx, "app password removed", &name);
+    Ok(Json(json!({ "status": "ok" })))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn app_password_shape() {
+        let p = super::new_app_password();
+        assert_eq!(p.len(), 24);
+        assert_eq!(p.matches('-').count(), 4);
+        assert_ne!(p, super::new_app_password());
+    }
+}

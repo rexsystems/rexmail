@@ -375,7 +375,11 @@ async fn cmd_auth(
         s.errors += 1;
         return send(conn, "501 5.5.2 Invalid authentication data").await;
     };
-    match ctx.auth.login(s.peer.ip(), &user, &pass).await {
+    match ctx
+        .auth
+        .login(s.peer.ip(), &user, &pass, rexmail_store::Protocol::Smtp)
+        .await
+    {
         LoginResult::Ok(acc) => {
             info!(session = s.id, peer = %s.peer, user = %acc.address, "smtp login");
             s.auth = Some((acc.id, acc.address));
@@ -386,6 +390,14 @@ async fn cmd_auth(
             s.errors += 2;
             tokio::time::sleep(Duration::from_millis(500)).await;
             send(conn, "535 5.7.8 Authentication credentials invalid").await
+        }
+        LoginResult::NeedsAppPassword => {
+            info!(session = s.id, peer = %s.peer, "smtp login needs an app password");
+            send(
+                conn,
+                "535 5.7.8 This account uses two-step sign-in; use an app password from the web panel",
+            )
+            .await
         }
         LoginResult::Blocked => {
             send(conn, "421 4.7.0 Too many failed logins, try again later").await?;

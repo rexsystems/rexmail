@@ -6,11 +6,13 @@
 //! touching the protocol code.
 
 mod admin;
+mod apppass;
 mod blob;
 mod mail;
 pub mod time;
 
 pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSession};
+pub use apppass::{AppPassword, Protocol, app_password_hash};
 pub use blob::{BlobId, BlobStore};
 pub use mail::{ListFilter, ListedMessage, MailboxCounts, Summary};
 

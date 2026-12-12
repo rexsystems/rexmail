@@ -413,6 +413,7 @@ pub async fn reset_password(
     ctx.store
         .set_password_hash_by_id(id, &hash(&password).await?)?;
     ctx.store.delete_sessions_of(id)?;
+    ctx.store.delete_app_passwords_of(id)?;
     user.audit(&ctx, "password reset", &acc.address);
     Ok(Json(json!({
         "status": "ok",

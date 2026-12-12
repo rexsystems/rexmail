@@ -34,6 +34,7 @@ options. rexmail aims for:
 | Certificates | ✅ ACME with TLS-ALPN-01 on port 443 (no web server needed), renewed in the background a third of the way before expiry and swapped in without a restart |
 | SPF / DKIM / DMARC | ✅ DKIM signing (RSA-2048 and Ed25519 per domain), DNS records shown by `domain add` / `domain dns`; 🚧 checks on incoming mail |
 | Web panel (443) | ✅ HTTPS on the same certificate: overview, domains with live DNS status, accounts, aliases, activity log; sign-in with password plus authenticator app or passkey, or a passkey alone; built with React and shadcn/ui and embedded in the binary |
+| App passwords | ✅ One per mail app, limited to IMAP, SMTP, JMAP or calendars; required for mail apps once two-step sign-in is on |
 | Webmail | ✅ In the same panel: folders, search, read with safe HTML and blocked tracking pictures, attachments, write, reply, reply all, forward with attachments, drafts, move, archive, junk, delete, flags, keyboard shortcuts, phone layout |
 | JMAP, HTTP API | next |
 

@@ -67,12 +67,12 @@ pub async fn login(
 ) -> ApiResult<Response> {
     let account = match ctx
         .auth
-        .login(ip, body.address.trim(), &body.password)
+        .login_panel(ip, body.address.trim(), &body.password)
         .await
     {
         LoginResult::Ok(a) => a,
         LoginResult::Blocked => return Err(ApiError::too_many()),
-        LoginResult::BadCredentials => {
+        LoginResult::BadCredentials | LoginResult::NeedsAppPassword => {
             return Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 "that address and password don't match",

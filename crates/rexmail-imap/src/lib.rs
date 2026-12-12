@@ -596,7 +596,11 @@ async fn login(
     user: &str,
     pass: &str,
 ) -> Res {
-    match ctx.auth.login(s.peer.ip(), user, pass).await {
+    match ctx
+        .auth
+        .login(s.peer.ip(), user, pass, rexmail_store::Protocol::Imap)
+        .await
+    {
         LoginResult::Ok(acc) => {
             info!(peer = %s.peer, user = %acc.address, "imap login");
             s.account = Some(acc);
@@ -612,6 +616,12 @@ async fn login(
             info!(peer = %s.peer, "imap login failed");
             Err(Failure::No(
                 "[AUTHENTICATIONFAILED] Wrong user name or password".into(),
+            ))
+        }
+        LoginResult::NeedsAppPassword => {
+            info!(peer = %s.peer, "imap login needs an app password");
+            Err(Failure::No(
+                "[AUTHENTICATIONFAILED] This account uses two-step sign-in; use an app password from the web panel".into(),
             ))
         }
         LoginResult::Blocked => {

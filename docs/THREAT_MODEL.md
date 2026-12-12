@@ -6,6 +6,7 @@ reach. Status: ✅ done, 🚧 planned.
 | Threat | Defence |
 | --- | --- |
 | Password guessing on SMTP/IMAP | Per-IP failure counting and temporary blocking shared by all protocols ✅; Argon2id hashes ✅; same timing for unknown users ✅; per-account limits 🚧 |
+| Stolen account password used in a mail app | Once an account has a second factor, IMAP, SMTP and JMAP accept only app passwords: 100 random bits each, limited to chosen protocols, shown once, stored as SHA-256, listed with last use and IP, removable one by one, and all removed when an admin resets the password ✅; app passwords never open the web panel ✅ |
 | Sniffing credentials | SMTP AUTH and IMAP LOGIN/AUTHENTICATE are refused without TLS (IMAP advertises LOGINDISABLED) ✅; TLS 1.2/1.3 only via rustls ✅ |
 | STARTTLS command injection | Bytes pipelined after STARTTLS are refused ✅; session state is reset after TLS ✅ |
 | Open relay | Port 25 never relays; submission requires login and TLS ✅ |

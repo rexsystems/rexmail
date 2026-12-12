@@ -184,6 +184,11 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/me/passkeys/start", post(me::passkey_start))
         .route("/me/passkeys/finish", post(me::passkey_finish))
         .route("/me/passkeys/{id}", delete(me::passkey_delete))
+        .route(
+            "/me/app-passwords",
+            get(me::app_passwords).post(me::add_app_password),
+        )
+        .route("/me/app-passwords/{id}", delete(me::delete_app_password))
         .route("/overview", get(admin::overview))
         .route("/domains", get(admin::domains).post(admin::add_domain))
         .route("/domains/{name}", delete(admin::delete_domain))

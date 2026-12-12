@@ -223,6 +223,9 @@ fn trim_ascii(b: &[u8]) -> &[u8] {
 pub enum LoginResult {
     Ok(rexmail_store::Account),
     BadCredentials,
+    /// The account password was right, but the account has a second factor
+    /// on, so mail apps must use an app password.
+    NeedsAppPassword,
     /// Too many failures from this IP address; try again later.
     Blocked,
 }
@@ -258,7 +261,9 @@ impl Authenticator {
         &self.store
     }
 
-    pub async fn login(&self, ip: IpAddr, user: &str, password: &str) -> LoginResult {
+    /// Checks the account password alone, for the web panel, which asks
+    /// for its own second factor afterwards. App passwords don't work here.
+    pub async fn login_panel(&self, ip: IpAddr, user: &str, password: &str) -> LoginResult {
         if !self.limiter.allowed(ip) {
             return LoginResult::Blocked;
         }
@@ -266,26 +271,68 @@ impl Authenticator {
         let password = password.to_owned();
         let store = self.store.clone();
         let result = tokio::task::spawn_blocking(move || match store.login_account(&user) {
-            Ok(Some(acc)) if verify_password(&password, &acc.password_hash) => Some(acc),
-            Ok(Some(_)) => None,
+            Ok(Some(acc)) if verify_password(&password, &acc.password_hash) => {
+                LoginResult::Ok(acc)
+            }
+            Ok(Some(_)) => LoginResult::BadCredentials,
             _ => {
                 verify_dummy(&password);
-                None
+                LoginResult::BadCredentials
             }
         })
         .await
-        .ok()
-        .flatten();
+        .unwrap_or(LoginResult::BadCredentials);
         match result {
-            Some(acc) => {
-                self.limiter.record_success(ip);
-                LoginResult::Ok(acc)
-            }
-            None => {
-                self.limiter.record_failure(ip);
-                LoginResult::BadCredentials
-            }
+            LoginResult::BadCredentials => self.limiter.record_failure(ip),
+            _ => self.limiter.record_success(ip),
         }
+        result
+    }
+
+    /// Checks a mail app's login for `protocol`. App passwords are tried
+    /// first; the account password works only while the account has no
+    /// second factor.
+    pub async fn login(
+        &self,
+        ip: IpAddr,
+        user: &str,
+        password: &str,
+        protocol: rexmail_store::Protocol,
+    ) -> LoginResult {
+        if !self.limiter.allowed(ip) {
+            return LoginResult::Blocked;
+        }
+        let user = user.to_owned();
+        let password = password.to_owned();
+        let store = self.store.clone();
+        let ip_text = ip.to_string();
+        let result = tokio::task::spawn_blocking(move || {
+            let acc = match store.login_account(&user) {
+                Ok(Some(acc)) => acc,
+                _ => {
+                    verify_dummy(&password);
+                    return LoginResult::BadCredentials;
+                }
+            };
+            if let Ok(Some(_)) = store.use_app_password(acc.id, &password, protocol, &ip_text) {
+                return LoginResult::Ok(acc);
+            }
+            if !verify_password(&password, &acc.password_hash) {
+                return LoginResult::BadCredentials;
+            }
+            match store.has_second_factor(acc.id) {
+                Ok(false) => LoginResult::Ok(acc),
+                Ok(true) => LoginResult::NeedsAppPassword,
+                Err(_) => LoginResult::BadCredentials,
+            }
+        })
+        .await
+        .unwrap_or(LoginResult::BadCredentials);
+        match result {
+            LoginResult::BadCredentials => self.limiter.record_failure(ip),
+            _ => self.limiter.record_success(ip),
+        }
+        result
     }
 }
 
@@ -306,6 +353,52 @@ mod sasl_tests {
         assert_eq!(decode_sasl_plain(b"!!!"), None);
     }
 
+    const P: rexmail_store::Protocol = rexmail_store::Protocol::Imap;
+
+    #[tokio::test]
+    async fn app_passwords_and_second_factor() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = rexmail_store::Store::open(dir.path()).unwrap();
+        store.add_domain("example.com").unwrap();
+        let acc = store
+            .create_account(
+                "bob@example.com",
+                &hash_password("account password").unwrap(),
+            )
+            .unwrap();
+        store
+            .add_app_password(acc.id, "Laptop", "aaaa bbbb cccc dddd", &[P])
+            .unwrap();
+        let auth = Authenticator::new(store.clone(), 10, Duration::from_secs(60));
+        let ip: IpAddr = "192.0.2.10".parse().unwrap();
+        let ok = |r: LoginResult| matches!(r, LoginResult::Ok(_));
+        assert!(ok(auth
+            .login(ip, "bob@example.com", "account password", P)
+            .await));
+        assert!(ok(auth
+            .login(ip, "bob@example.com", "AAAA-BBBB-CCCC-DDDD", P)
+            .await));
+        assert_eq!(
+            auth.login(
+                ip,
+                "bob@example.com",
+                "aaaabbbbccccdddd",
+                rexmail_store::Protocol::Smtp
+            )
+            .await,
+            LoginResult::BadCredentials
+        );
+        store.set_totp_secret(acc.id, Some(b"0123456789")).unwrap();
+        assert_eq!(
+            auth.login(ip, "bob@example.com", "account password", P)
+                .await,
+            LoginResult::NeedsAppPassword
+        );
+        assert!(ok(auth
+            .login(ip, "bob@example.com", "aaaabbbbccccdddd", P)
+            .await));
+    }
+
     #[tokio::test]
     async fn authenticator() {
         let dir = tempfile::tempdir().unwrap();
@@ -320,20 +413,22 @@ mod sasl_tests {
         let auth = Authenticator::new(store, 2, Duration::from_secs(60));
         let ip: IpAddr = "192.0.2.9".parse().unwrap();
         assert!(matches!(
-            auth.login(ip, "alice@example.com", "correct horse battery")
+            auth.login(ip, "alice@example.com", "correct horse battery", P)
                 .await,
             LoginResult::Ok(_)
         ));
         assert_eq!(
-            auth.login(ip, "alice@example.com", "nope nope nope").await,
+            auth.login(ip, "alice@example.com", "nope nope nope", P)
+                .await,
             LoginResult::BadCredentials
         );
         assert_eq!(
-            auth.login(ip, "ghost@example.com", "nope nope nope").await,
+            auth.login(ip, "ghost@example.com", "nope nope nope", P)
+                .await,
             LoginResult::BadCredentials
         );
         assert_eq!(
-            auth.login(ip, "alice@example.com", "correct horse battery")
+            auth.login(ip, "alice@example.com", "correct horse battery", P)
                 .await,
             LoginResult::Blocked
         );
