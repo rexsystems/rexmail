@@ -1,0 +1,47 @@
+# rexmail in Docker. Copy this file to docker-compose.yml, then:
+#
+#   docker compose build
+#   docker compose run --rm --service-ports rexmail setup
+#   docker compose up -d
+#
+# --service-ports lets setup answer Let's Encrypt on port 443.
+
+services:
+  rexmail:
+    build: .
+    image: rexmail
+    restart: unless-stopped
+    # IPv4 only, on purpose: over IPv6 Docker can hide the sender's address
+    # behind its own, and the spam checks and login limits need it.
+    ports:
+      - "0.0.0.0:25:25"      # mail from other servers
+      - "0.0.0.0:465:465"    # sending from mail apps (TLS)
+      - "0.0.0.0:587:587"    # sending from mail apps (STARTTLS)
+      - "0.0.0.0:143:143"    # IMAP (STARTTLS)
+      - "0.0.0.0:993:993"    # IMAP (TLS)
+      - "0.0.0.0:4190:4190"  # filter scripts from mail apps
+      - "0.0.0.0:443:443"    # web panel, webmail, calendars and contacts
+      - "0.0.0.0:80:80"      # only sends browsers on to https
+    volumes:
+      # Config, database, mail and automatic certificates. Back this up.
+      - data:/data
+      # Your own certificate, when you don't use automatic ones. User 65532
+      # has to be able to read the files; in /data/rexmail.toml set
+      #   [tls]
+      #   cert = "/certs/fullchain.pem"
+      #   key = "/certs/privkey.pem"
+      - ./certs:/certs:ro
+    # The server runs as user 65532 and needs no privileges at all.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      # Ports below 1024 without root, inside this container only.
+      net.ipv4.ip_unprivileged_port_start: 0
+
+volumes:
+  data:

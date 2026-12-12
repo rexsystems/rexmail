@@ -85,13 +85,27 @@ generated, which is only good for testing.
 ### Docker
 
 ```sh
-docker build -t rexmail .
-docker run -it --network host -v rexmail:/data rexmail setup
-docker run -d --network host -v rexmail:/data rexmail serve
+cp docker-compose.example.yml docker-compose.yml
+docker compose build
+docker compose run --rm --service-ports rexmail setup   # asks for the domain, does the rest
+docker compose up -d
 ```
 
-The image runs as a non-root user; to bind ports below 1024 give it
-`--cap-add NET_BIND_SERVICE` or set `net.ipv4.ip_unprivileged_port_start`.
+The image holds one static binary and root certificates: no shell, no
+package manager. It runs as user 65532 with a read-only root, without any
+capabilities, and checks its own health with `rexmail healthcheck`.
+
+| Volume | What's in it |
+| --- | --- |
+| `/data` | Config (`rexmail.toml`), database, mail and automatic certificates; back this up |
+| `/certs` | Your own certificate, if you don't use automatic ones; set `cert` and `key` under `[tls]` to files in it |
+
+Other commands run in the same container, for example
+`docker compose exec rexmail /usr/local/bin/rexmail user list`.
+
+With `--network host` the container uses the machine's own ports, so a user
+other than root may only open the ones below 1024 after
+`sysctl net.ipv4.ip_unprivileged_port_start=25` on the machine.
 
 ## Layout
 

@@ -3,3 +3,5 @@
 *.db-wal
 *.db-shm
 /data
+/docker-compose.yml
+/certs

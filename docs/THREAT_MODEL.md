@@ -69,6 +69,7 @@ reach. Status: ✅ done, 🚧 planned.
 | Hostile autodiscover requests | 16 KB at most, a `DOCTYPE` is refused so no entity is expanded or fetched, and the address is validated and escaped before it is repeated ✅ |
 | Mail apps sent to another server | Settings are served over HTTPS; `autoconfig.<domain>` over plain HTTP only redirects there, but someone who controls the network can change that redirect or unsigned DNS answers, as with every autoconfig setup 🚧 certificates for `autoconfig.<domain>`, DNSSEC |
 | Passwords leaking through an Apple profile | The profile never holds a password, and only the signed-in person can download their own ✅; it isn't signed, so the device says "Not Signed" 🚧 |
+| Breaking out of the Docker container | The image has no shell or tools and runs as a user without rights; the example compose file adds a read-only root, no capabilities and `no-new-privileges` ✅ |
 | Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |
 | Sync job passwords and storage keys leaking from the database | Sealed with AES-256-GCM under `vault.key` (owner-only, outside the database, or `REXMAIL_VAULT_KEY`), each bound to its row; never logged, never sent back to the panel ✅ |
 | Our server used to probe internal networks through sync jobs | Jobs people make for themselves may only reach public addresses (every DNS answer is checked, the checked address is the one dialed) on ports 993 and 143; only admins can point jobs elsewhere ✅ |
