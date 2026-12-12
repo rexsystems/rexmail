@@ -43,6 +43,7 @@ options. rexmail aims for:
 | Spam filter | ✅ Built in: rules on the sender checks, headers, links and attachments, a Bayes filter that learns from what people move to Junk and what they read, optional DNS blocklists (none by default), `X-Spam-Status` headers; very spammy mail refused during SMTP unless the recipient allows the sender |
 | Quarantine and per-user spam settings | ✅ Each person picks their own Junk and quarantine scores, keeps allow and block lists, previews held mail as plain text and releases or deletes it; admins keep server-wide lists and see every held message; held mail expires after 30 days |
 | Forwarding, away reply and Sieve | ✅ Each person can forward to up to five addresses (with or without a copy), set an away reply with dates and one answer per sender every few days, and write Sieve scripts (RFC 5228 with fileinto, flags, vacation, reject, body, regex and more) in the panel or from mail apps over ManageSieve (RFC 5804, port 4190) |
+| CalDAV and CardDAV (RFC 4791, 6352, 6578, 6638) | ✅ Calendars, task lists and address books on the panel's HTTPS port, found through `/.well-known/caldav` and `/.well-known/carddav`; queries with time ranges, recurrence (every RRULE part, overrides, expansion) and time zones, multiget, `sync-collection`, free-busy, vCard 3 and 4; invitations, replies and cancellations between accounts and by iMIP email to others; sharing with other accounts, read only or with changes, from the panel; works with Apple Calendar and Contacts, Thunderbird and DAVx⁵ with an app password |
 
 ## Quick start
 
@@ -107,6 +108,7 @@ The image runs as a non-root user; to bind ports below 1024 give it
 | `rexmail-managesieve` | The ManageSieve server for editing scripts from mail apps |
 | `rexmail-delivery` | One path for new mail from SMTP and webmail: From checks, DKIM signing, local delivery and queueing |
 | `rexmail-web` | The web panel and webmail: HTTPS server, API and sessions |
+| `rexmail-dav` | CalDAV and CardDAV: WebDAV methods, iCalendar and vCard, recurrence, time zones, scheduling, sharing (its own `dav.db`) |
 | `web/admin` | The panel's pages (React, shadcn/ui, Tailwind); `npm ci && npm run build` before `cargo build` |
 
 Protocols are written in this repository. Well-tested crates are used for

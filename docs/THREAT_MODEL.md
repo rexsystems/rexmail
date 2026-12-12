@@ -39,6 +39,11 @@ reach. Status: ✅ done, 🚧 planned.
 | Cross-site use of a browser's saved JMAP login | The API takes only `application/json`, which a form on another site can't send ✅; downloads are attachments with a sandbox CSP, as in webmail ✅ |
 | Hidden recipients leaking through JMAP sending | The Bcc header is removed before a message leaves; the From header must be an address of the identity's account ✅ |
 | Old logins kept by JMAP's login cache | Logins are remembered for 60 seconds at most, by a hash of address and password, and forgotten at once on a password change, a new second factor or an app password removed ✅ |
+| Reading or changing other users' calendars and contacts | Every CalDAV and CardDAV path must name the signed-in account; collections shared with it are reached only through its own home, after checking the share; everything else answers 404, so addresses can't be probed ✅; shared collections are read only unless the owner allowed changes ✅ |
+| Path tricks on CalDAV and CardDAV | Paths are decoded one segment at a time and refused when a segment holds `/`, `\`, control characters, `.` or `..`; names are only keys in the database, never file names ✅ |
+| Calendars used to send spam | Scheduling email goes only from the account's own addresses, to at most 100 attendees an event and 200 messages an hour per account ✅ |
+| Overloading the server through CalDAV and CardDAV | 4 MB per request, 3 MB per item, 100 collections and 1 GB per account, 50,000 items per collection, 1,000 hrefs per multiget, bounded recurrence expansion, 16 requests at once and a request rate per account ✅; XML with a `DOCTYPE` is refused ✅ |
+| Cross-site use of a browser's saved CalDAV login | Requests with another site's `Origin` are refused; cookies never sign in to CalDAV or CardDAV ✅ |
 | Stolen or guessed API key | 256-bit random keys stored as SHA-256; scopes per key; optional allowed networks and lifetime; a wrong key and an expired key look the same ✅ |
 | API key used to take over an account | Keys never open the user's own pages (password, second step, keys); admin scopes need an admin owner at each use, and are removed when the owner stops being one ✅ |
 | Cross-site requests with an API key | A page can't add an `Authorization` header across sites without the server's CORS consent, which it never gives ✅ |
