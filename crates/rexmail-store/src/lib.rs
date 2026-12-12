@@ -700,6 +700,16 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Pushes the next attempt time forward without counting an attempt, so
+    /// a worker can claim an entry while it is being delivered.
+    pub fn lease(&self, id: i64, until: i64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE queue SET next_attempt = ?2 WHERE id = ?1",
+            params![id, until],
+        )?;
+        Ok(())
+    }
+
     pub fn queue_len(&self) -> Result<u64> {
         Ok(self
             .conn()

@@ -1,0 +1,192 @@
+//! Outbound delivery: takes mail from the queue and hands it to the
+//! recipient's mail server.
+//!
+//! Each queue entry is one recipient. Temporary failures are retried with a
+//! growing delay for up to five days; permanent failures (and giving up)
+//! send a bounce to the local sender.
+
+mod client;
+mod resolve;
+
+pub use client::Outcome;
+pub use resolve::{Resolver, Target};
+
+use rexmail_store::{QueuedMessage, Store, domain_of, now, time::rfc5322};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::{Notify, Semaphore};
+use tracing::{info, warn};
+
+/// How long a message may stay in the queue before we give up.
+pub const MAX_QUEUE_AGE: i64 = 5 * 24 * 3600;
+/// Delays after the 1st, 2nd, ... failed attempt.
+const BACKOFF: &[i64] = &[300, 600, 1800, 3600, 7200, 14_400, 28_800];
+
+pub struct QueueContext {
+    pub store: Store,
+    /// Our host name, used in EHLO and in bounces.
+    pub hostname: String,
+    pub resolver: Resolver,
+    /// Timeout for connecting and for each SMTP reply.
+    pub timeout: Duration,
+    /// Deliveries running at once.
+    pub concurrency: usize,
+    /// Wakes the worker early, for example right after a message is queued.
+    pub wake: Arc<Notify>,
+}
+
+/// Runs the delivery loop forever.
+pub async fn run(ctx: Arc<QueueContext>) {
+    loop {
+        if let Err(e) = run_once(&ctx).await {
+            warn!("queue run failed: {e}");
+        }
+        tokio::select! {
+            _ = ctx.wake.notified() => {}
+            _ = tokio::time::sleep(Duration::from_secs(15)) => {}
+        }
+    }
+}
+
+/// Delivers every entry that is due now and waits for the attempts to end.
+pub async fn run_once(ctx: &Arc<QueueContext>) -> rexmail_store::Result<usize> {
+    let due = ctx.store.run(|s| s.due(200)).await?;
+    let n = due.len();
+    let slots = Arc::new(Semaphore::new(ctx.concurrency.max(1)));
+    let mut tasks = tokio::task::JoinSet::new();
+    for item in due {
+        // Claim the entry so a parallel run does not deliver it twice.
+        let id = item.id;
+        ctx.store.run(move |s| s.lease(id, now() + 900)).await?;
+        let permit = slots.clone().acquire_owned().await.expect("semaphore open");
+        let ctx = ctx.clone();
+        tasks.spawn(async move {
+            let _permit = permit;
+            process(&ctx, item).await;
+        });
+    }
+    while tasks.join_next().await.is_some() {}
+    Ok(n)
+}
+
+/// Tries one queue entry and records the result.
+pub async fn process(ctx: &QueueContext, item: QueuedMessage) -> Outcome {
+    let outcome = attempt(ctx, &item).await;
+    let id = item.id;
+    let res = match &outcome {
+        Outcome::Delivered(reply) => {
+            info!(id, to = %item.recipient, "delivered: {reply}");
+            ctx.store.run(move |s| s.dequeue(id)).await
+        }
+        Outcome::Permanent(reason) => {
+            warn!(id, to = %item.recipient, "permanent failure: {reason}");
+            bounce(ctx, &item, reason).await;
+            ctx.store.run(move |s| s.dequeue(id)).await
+        }
+        Outcome::Temporary(reason) => {
+            if now() - item.created_at > MAX_QUEUE_AGE {
+                warn!(id, to = %item.recipient, "giving up after 5 days: {reason}");
+                bounce(ctx, &item, &format!("gave up after 5 days: {reason}")).await;
+                ctx.store.run(move |s| s.dequeue(id)).await
+            } else {
+                let delay = BACKOFF[(item.attempts as usize).min(BACKOFF.len() - 1)];
+                info!(id, to = %item.recipient, "will retry in {delay}s: {reason}");
+                let reason = reason.clone();
+                ctx.store
+                    .run(move |s| s.reschedule(id, now() + delay, &reason))
+                    .await
+            }
+        }
+    };
+    if let Err(e) = res {
+        warn!(id, "could not update queue: {e}");
+    }
+    outcome
+}
+
+async fn attempt(ctx: &QueueContext, item: &QueuedMessage) -> Outcome {
+    let blob = item.blob.clone();
+    let data = match ctx.store.run(move |s| s.read_blob(&blob)).await {
+        Ok(d) => d,
+        Err(e) => return Outcome::Temporary(format!("cannot read message: {e}")),
+    };
+    let targets = match ctx.resolver.resolve(domain_of(&item.recipient)).await {
+        Ok(t) => t,
+        Err(o) => return o,
+    };
+    let mut last = Outcome::Temporary("no mail server reachable".into());
+    for t in targets {
+        let o = client::deliver(ctx, &t, &item.sender, &item.recipient, &data).await;
+        match o {
+            Outcome::Delivered(_) | Outcome::Permanent(_) => return o,
+            // A connection problem: try the next server.
+            Outcome::Temporary(_) => last = o,
+        }
+    }
+    last
+}
+
+/// Tells the local sender that a message could not be delivered.
+async fn bounce(ctx: &QueueContext, item: &QueuedMessage, reason: &str) {
+    if item.sender.is_empty() {
+        return; // Never bounce a bounce.
+    }
+    let sender = item.sender.clone();
+    let recipient = item.recipient.clone();
+    let blob = item.blob.clone();
+    let hostname = ctx.hostname.clone();
+    let reason = reason.replace(['\r', '\n'], " ");
+    let res = ctx
+        .store
+        .run(move |s| -> rexmail_store::Result<()> {
+            let Some(account) = s.resolve_recipient(&sender)? else {
+                return Ok(());
+            };
+            let original = s.read_blob(&blob).unwrap_or_default();
+            let headers_end = original
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .unwrap_or(original.len());
+            let headers = String::from_utf8_lossy(&original[..headers_end.min(16 * 1024)]);
+            let ts = now();
+            let msg = format!(
+                "Return-Path: <>\r\n\
+                 From: Mail Delivery System <MAILER-DAEMON@{hostname}>\r\n\
+                 To: <{sender}>\r\n\
+                 Subject: Undelivered mail to {recipient}\r\n\
+                 Date: {date}\r\n\
+                 Message-ID: <bounce.{ts}.{id}@{hostname}>\r\n\
+                 Auto-Submitted: auto-replied\r\n\
+                 MIME-Version: 1.0\r\n\
+                 Content-Type: text/plain; charset=utf-8\r\n\
+                 \r\n\
+                 Your message to {recipient} could not be delivered.\r\n\
+                 \r\n\
+                 Reason: {reason}\r\n\
+                 \r\n\
+                 The headers of your message follow.\r\n\
+                 \r\n\
+                 {headers}\r\n",
+                date = rfc5322(ts),
+                id = item_id_hex(&blob),
+            );
+            let b = s.put_blob(msg.as_bytes())?;
+            s.deliver_to_inbox(account, &b, msg.len() as u32)?;
+            Ok(())
+        })
+        .await;
+    if let Err(e) = res {
+        warn!("could not store bounce: {e}");
+    }
+}
+
+fn item_id_hex(blob: &str) -> &str {
+    blob.get(..16).unwrap_or(blob)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn backoff_is_increasing() {
+        assert!(super::BACKOFF.windows(2).all(|w| w[0] < w[1]));
+    }
+}

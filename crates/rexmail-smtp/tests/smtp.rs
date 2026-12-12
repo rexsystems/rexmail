@@ -41,6 +41,7 @@ fn env() -> Env {
         max_recipients: 5,
         timeout: Duration::from_secs(10),
         max_connections: 10,
+        queue_wake: Default::default(),
     });
     Env {
         _dir: dir,

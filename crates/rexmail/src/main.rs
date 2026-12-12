@@ -214,6 +214,7 @@ async fn serve(config: Config) -> Result<()> {
         limits.auth_failures_per_ip,
         Duration::from_secs(limits.auth_block_seconds),
     ));
+    let queue_wake = Arc::new(tokio::sync::Notify::new());
     let smtp = Arc::new(rexmail_smtp::SmtpContext {
         store: store.clone(),
         auth: auth.clone(),
@@ -223,6 +224,7 @@ async fn serve(config: Config) -> Result<()> {
         max_recipients: limits.max_recipients,
         timeout: Duration::from_secs(limits.smtp_timeout_seconds),
         max_connections: 1000,
+        queue_wake: queue_wake.clone(),
     });
 
     let mut tasks = tokio::task::JoinSet::new();
@@ -251,6 +253,15 @@ async fn serve(config: Config) -> Result<()> {
     if tasks.is_empty() {
         bail!("no listeners enabled in [listen]");
     }
+    let queue = Arc::new(rexmail_queue::QueueContext {
+        store: store.clone(),
+        hostname: config.server.hostname.clone(),
+        resolver: rexmail_queue::Resolver::system().context("cannot set up DNS resolver")?,
+        timeout: Duration::from_secs(60),
+        concurrency: 32,
+        wake: queue_wake,
+    });
+    tokio::spawn(rexmail_queue::run(queue));
     info!(
         "rexmail {} running as {}",
         env!("CARGO_PKG_VERSION"),

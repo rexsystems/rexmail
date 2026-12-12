@@ -26,7 +26,7 @@ options. rexmail aims for:
 | --- | --- |
 | SMTP inbound (port 25) | ✅ local delivery, aliases, size limits, STARTTLS, relay protection |
 | SMTP submission (587 / 465) | ✅ STARTTLS and implicit TLS, AUTH PLAIN/LOGIN, send-as checks, outbound queue |
-| Outbound delivery (MX lookup, retries) | 🚧 next |
+| Outbound delivery | ✅ MX lookup (null MX, implicit MX), opportunistic STARTTLS, retries for 5 days, bounces |
 | IMAP (143 / 993) | 🚧 next |
 | Storage | ✅ SQLite metadata + deduplicated, zstd-compressed message files |
 | Setup wizard and automatic DNS | 🚧 planned |
@@ -66,6 +66,7 @@ The image runs as a non-root user; to bind ports below 1024 give it
 | `rexmail-auth` | Argon2id, SASL decoding, login rate limiting |
 | `rexmail-tls` | rustls setup and STARTTLS-capable streams |
 | `rexmail-smtp` | The SMTP server |
+| `rexmail-queue` | Outbound delivery to other servers |
 | `rexmail-imap` | The IMAP server |
 
 Protocols are written in this repository. Well-tested crates are used for

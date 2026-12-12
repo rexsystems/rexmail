@@ -10,6 +10,7 @@ getrandom = "0.4.4"
 rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
 rexmail-config = { version = "0.1.0", path = "../rexmail-config" }
 rexmail-imap = { version = "0.1.0", path = "../rexmail-imap" }
+rexmail-queue = { version = "0.1.0", path = "../rexmail-queue" }
 rexmail-smtp = { version = "0.1.0", path = "../rexmail-smtp" }
 rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
 rexmail-tls = { version = "0.1.0", path = "../rexmail-tls" }

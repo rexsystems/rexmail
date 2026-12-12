@@ -59,6 +59,8 @@ pub struct SmtpContext {
     pub timeout: Duration,
     /// Most connections handled at once per listener.
     pub max_connections: usize,
+    /// Notified when mail is queued for other servers.
+    pub queue_wake: Arc<tokio::sync::Notify>,
 }
 
 const MAX_COMMAND_LINE: usize = 4096;

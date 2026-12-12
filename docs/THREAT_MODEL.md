@@ -14,6 +14,7 @@ reach. Status: ✅ done, 🚧 planned.
 | Memory exhaustion by clients | Bounded line lengths, message size limit, recipient limit, connection cap, idle timeouts ✅ |
 | Memory corruption | Rust with `unsafe_code = "forbid"` ✅; fuzzing of parsers 🚧 |
 | Path traversal through stored ids | Blob ids are validated hex digests ✅ |
+| Our server used to reach internal services | Outbound delivery refuses loopback, private and link-local addresses from DNS ✅ |
 | Compromised account used for spam | Sending rate limits and alerts 🚧 |
 | Forged mail in our name | DKIM signing, SPF, DMARC 🚧 |
 | Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
