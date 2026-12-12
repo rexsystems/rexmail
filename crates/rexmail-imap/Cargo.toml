@@ -7,21 +7,5 @@ repository.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[dependencies]
-base64 = "0.23.1"
-mail-parser = "0.11.9"
-rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
-rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
-rexmail-tls = { version = "0.1.0", path = "../rexmail-tls" }
-thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["full"] }
-tokio-rustls = "0.26.6"
-tracing = "0.1.44"
-
 [lints]
 workspace = true
-
-[dev-dependencies]
-rustls = "0.23.49"
-tempfile = "3.27.0"
-tokio-rustls = "0.26.6"

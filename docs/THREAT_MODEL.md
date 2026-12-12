@@ -9,13 +9,14 @@ reach. Status: ✅ done, 🚧 planned.
 | Sniffing credentials | AUTH is refused without TLS ✅; TLS 1.2/1.3 only via rustls ✅ |
 | STARTTLS command injection | Bytes pipelined after STARTTLS are refused ✅; session state is reset after TLS ✅ |
 | Open relay | Port 25 never relays; submission requires login and TLS ✅ |
-| Sending as someone else | Logged-in users may only use their own address or aliases in MAIL FROM ✅ |
+| Sending as someone else | Logged-in users may only use their own address or aliases, both in MAIL FROM and in the From header ✅ |
 | Address harvesting | VRFY/EXPN never confirm addresses ✅ |
 | Memory exhaustion by clients | Bounded line lengths, message size limit, recipient limit, connection cap, idle timeouts ✅ |
 | Memory corruption | Rust with `unsafe_code = "forbid"` ✅; fuzzing of parsers 🚧 |
 | Path traversal through stored ids | Blob ids are validated hex digests ✅ |
 | Our server used to reach internal services | Outbound delivery refuses loopback, private and link-local addresses from DNS ✅ |
 | Compromised account used for spam | Sending rate limits and alerts 🚧 |
-| Forged mail in our name | DKIM signing, SPF, DMARC 🚧 |
+| Forged mail in our name | Outgoing mail is DKIM-signed with the From domain ✅; suggested SPF `-all` and DMARC `p=quarantine` records ✅; checking SPF/DKIM/DMARC on incoming mail 🚧 |
+| Theft of DKIM private keys | Keys live only in the data directory's database, never in logs or debug output ✅; data directory permissions and key rotation command 🚧 |
 | Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
 | Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |

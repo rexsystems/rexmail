@@ -61,6 +61,8 @@ pub struct SmtpContext {
     pub max_connections: usize,
     /// Notified when mail is queued for other servers.
     pub queue_wake: Arc<tokio::sync::Notify>,
+    /// Signs mail that logged-in users send to other servers.
+    pub dkim: Arc<rexmail_mailauth::Signer>,
 }
 
 const MAX_COMMAND_LINE: usize = 4096;
@@ -70,6 +72,7 @@ const MAX_DATA_LINE: usize = 64 * 1024;
 const MAX_ERRORS: u32 = 10;
 
 static SESSION_IDS: AtomicU64 = AtomicU64::new(1);
+static MESSAGE_IDS: AtomicU64 = AtomicU64::new(1);
 
 /// Accepts connections on `listener` until it fails.
 pub async fn serve(listener: TcpListener, mode: Mode, ctx: Arc<SmtpContext>) -> io::Result<()> {
@@ -619,6 +622,54 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
         return send(conn, "552 5.3.4 Message too big").await;
     }
 
+    // Mail from logged-in users: the From header must be theirs too, and
+    // the message gets the Date and Message-ID headers it lacks.
+    let mut sign_as = None;
+    if let Some((account_id, _)) = &s.auth {
+        let facts = rexmail_mailauth::header_facts(&body);
+        let account_id = *account_id;
+        let from = facts.from.clone();
+        let allowed = !from.is_empty()
+            && ctx
+                .store
+                .run(move |st| {
+                    for a in &from {
+                        if !st.may_send_as(account_id, a)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok::<_, rexmail_store::StoreError>(true)
+                })
+                .await
+                .unwrap_or(false);
+        if !allowed {
+            return send(
+                conn,
+                "550 5.7.1 The From header must show an address you may send as",
+            )
+            .await;
+        }
+        let mut added = String::new();
+        if !facts.has_date {
+            added.push_str(&format!("Date: {}\r\n", rfc5322(now())));
+        }
+        if !facts.has_message_id {
+            added.push_str(&format!(
+                "Message-ID: <{:x}.{:x}.{}@{}>\r\n",
+                now(),
+                s.id,
+                MESSAGE_IDS.fetch_add(1, Ordering::Relaxed),
+                ctx.hostname
+            ));
+        }
+        if !added.is_empty() {
+            let mut with_headers = added.into_bytes();
+            with_headers.extend_from_slice(&body);
+            body = with_headers;
+        }
+        sign_as = facts.from.first().map(|a| domain_of(a).to_owned());
+    }
+
     let tls = conn.get_ref().is_tls();
     let with = match (s.mode.is_submission(), tls, s.esmtp) {
         (true, true, _) => "ESMTPSA",
@@ -638,16 +689,29 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
         s.id,
         rfc5322(ts)
     );
-    let mut outbound = Vec::with_capacity(received.len() + body.len());
-    outbound.extend_from_slice(received.as_bytes());
-    outbound.extend_from_slice(&body);
-    let mut local = format!("Return-Path: <{mail_from}>\r\n").into_bytes();
-    local.extend_from_slice(&outbound);
-
     let session = s.id;
+    let signer = ctx.dkim.clone();
     let res = ctx
         .store
-        .run(move |st| deliver(st, &mail_from, &rcpts, &local, &outbound))
+        .run(move |st| {
+            // DKIM only matters to other servers, so only mail leaving
+            // this server is signed.
+            let has_remote = rcpts.iter().any(|r| matches!(r, Recipient::Remote(_)));
+            let signature = match (&sign_as, has_remote) {
+                (Some(domain), true) => signer
+                    .sign(st, domain, &body)
+                    .map_err(|e| rexmail_store::StoreError::Invalid(e.to_string()))?,
+                _ => Vec::new(),
+            };
+            let mut outbound = Vec::with_capacity(received.len() + signature.len() + body.len());
+            outbound.extend_from_slice(received.as_bytes());
+            outbound.extend_from_slice(&signature);
+            outbound.extend_from_slice(&body);
+            let mut local = format!("Return-Path: <{mail_from}>\r\n").into_bytes();
+            local.extend_from_slice(received.as_bytes());
+            local.extend_from_slice(&body);
+            deliver(st, &mail_from, &rcpts, &local, &outbound)
+        })
         .await;
     match res {
         Ok((n_local, n_remote)) => {

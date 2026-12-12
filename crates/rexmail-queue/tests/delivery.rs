@@ -30,6 +30,7 @@ async fn remote_server(store: Store) -> SocketAddr {
         timeout: Duration::from_secs(10),
         max_connections: 10,
         queue_wake: Default::default(),
+        dkim: Default::default(),
     });
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();

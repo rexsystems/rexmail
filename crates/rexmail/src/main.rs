@@ -47,8 +47,16 @@ enum Command {
 
 #[derive(Subcommand)]
 enum DomainCmd {
-    Add { domain: String },
+    /// Add a domain. Also makes its DKIM keys and shows the DNS records
+    /// to publish.
+    Add {
+        domain: String,
+    },
     List,
+    /// Show the DNS records a domain needs.
+    Dns {
+        domain: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -106,6 +114,13 @@ async fn run(cli: Cli) -> Result<()> {
                 DomainCmd::Add { domain } => {
                     store.add_domain(&domain)?;
                     println!("added domain {domain}");
+                    print_dns(&store, &config, &domain)?;
+                }
+                DomainCmd::Dns { domain } => {
+                    if !store.is_local_domain(&domain)? {
+                        bail!("{domain} is not a domain of this server");
+                    }
+                    print_dns(&store, &config, &domain)?;
                 }
                 DomainCmd::List => {
                     for d in store.domains()? {
@@ -178,6 +193,33 @@ fn get_password(from_stdin: bool) -> Result<(String, bool)> {
 }
 
 /// 24 characters from a 62-letter alphabet, about 142 bits of randomness.
+/// Makes the domain's DKIM keys if needed and prints its DNS records.
+fn print_dns(store: &Store, config: &Config, domain: &str) -> Result<()> {
+    let keys = rexmail_mailauth::ensure_keys(store, domain, rexmail_store::now())?;
+    let records = rexmail_mailauth::recommended_records(domain, &config.server.hostname, &keys);
+    println!();
+    println!("Publish these DNS records for {domain}:");
+    println!();
+    for r in &records {
+        let value = match r.priority {
+            Some(p) => format!("{p} {}", r.value),
+            None => format!("\"{}\"", r.value),
+        };
+        println!("  {:<4} {}", r.kind, r.name);
+        println!("       {value}");
+    }
+    println!();
+    println!(
+        "Also point {} (A/AAAA) at this server, and ask your hosting provider",
+        config.server.hostname
+    );
+    println!(
+        "to set the reverse DNS (PTR) of the server's IP to {}.",
+        config.server.hostname
+    );
+    Ok(())
+}
+
 fn generate_password() -> Result<String> {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_";
     let mut out = String::with_capacity(24);
@@ -225,6 +267,7 @@ async fn serve(config: Config) -> Result<()> {
         timeout: Duration::from_secs(limits.smtp_timeout_seconds),
         max_connections: 1000,
         queue_wake: queue_wake.clone(),
+        dkim: Arc::new(rexmail_mailauth::Signer::new()),
     });
 
     let mut tasks = tokio::task::JoinSet::new();

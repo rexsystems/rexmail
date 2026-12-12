@@ -75,6 +75,33 @@ pub struct QueuedMessage {
     pub created_at: i64,
 }
 
+/// A stored DKIM signing key. The store keeps the bytes; parsing and
+/// signing happen in `rexmail-mailauth`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DkimKeyRecord {
+    pub domain: String,
+    pub selector: String,
+    /// `rsa` or `ed25519`.
+    pub algorithm: String,
+    /// PKCS#8 DER.
+    pub private_key: Vec<u8>,
+    /// What goes in the `p=` tag of the DNS record, before base64.
+    pub public_key: Vec<u8>,
+    pub created_at: i64,
+}
+
+impl std::fmt::Debug for DkimKeyRecord {
+    // Never print the private key, not even in debug logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DkimKeyRecord")
+            .field("domain", &self.domain)
+            .field("selector", &self.selector)
+            .field("algorithm", &self.algorithm)
+            .field("created_at", &self.created_at)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Mailboxes every new account gets.
 pub const DEFAULT_MAILBOXES: &[&str] = &["INBOX", "Sent", "Drafts", "Junk", "Trash", "Archive"];
 
@@ -135,6 +162,16 @@ CREATE TABLE IF NOT EXISTS queue (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS queue_next ON queue(next_attempt);
+CREATE TABLE IF NOT EXISTS dkim_keys (
+    id INTEGER PRIMARY KEY,
+    domain TEXT NOT NULL,
+    selector TEXT NOT NULL,
+    algorithm TEXT NOT NULL,
+    private_key BLOB NOT NULL,
+    public_key BLOB NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(domain, selector)
+);
 "#;
 
 /// Normalizes an email address: the domain is lowercased, the local part is
@@ -320,6 +357,57 @@ impl Store {
             return Err(StoreError::NotFound(address));
         }
         Ok(())
+    }
+
+    /// Stores a DKIM key for a local domain.
+    pub fn add_dkim_key(&self, key: &DkimKeyRecord) -> Result<()> {
+        let domain = key.domain.to_lowercase();
+        if !self.is_local_domain(&domain)? {
+            return Err(StoreError::NotFound(format!("domain {domain}")));
+        }
+        match self.conn().execute(
+            "INSERT INTO dkim_keys(domain, selector, algorithm, private_key, public_key, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                domain,
+                key.selector,
+                key.algorithm,
+                key.private_key,
+                key.public_key,
+                key.created_at
+            ],
+        ) {
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Err(StoreError::Exists(format!(
+                    "DKIM selector {} for {domain}",
+                    key.selector
+                )))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// DKIM keys of a domain, oldest first.
+    pub fn dkim_keys(&self, domain: &str) -> Result<Vec<DkimKeyRecord>> {
+        let conn = self.conn();
+        let mut st = conn.prepare(
+            "SELECT domain, selector, algorithm, private_key, public_key, created_at
+             FROM dkim_keys WHERE domain = ?1 ORDER BY created_at, id",
+        )?;
+        let rows = st.query_map([domain.to_lowercase()], |r| {
+            Ok(DkimKeyRecord {
+                domain: r.get(0)?,
+                selector: r.get(1)?,
+                algorithm: r.get(2)?,
+                private_key: r.get(3)?,
+                public_key: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     pub fn delete_account(&self, address: &str) -> Result<()> {

@@ -25,12 +25,12 @@ options. rexmail aims for:
 | Area | State |
 | --- | --- |
 | SMTP inbound (port 25) | ✅ local delivery, aliases, size limits, STARTTLS, relay protection |
-| SMTP submission (587 / 465) | ✅ STARTTLS and implicit TLS, AUTH PLAIN/LOGIN, send-as checks, outbound queue |
+| SMTP submission (587 / 465) | ✅ STARTTLS and implicit TLS, AUTH PLAIN/LOGIN, send-as checks on MAIL FROM and the From header, outbound queue |
 | Outbound delivery | ✅ MX lookup (null MX, implicit MX), opportunistic STARTTLS, retries for 5 days, bounces |
 | IMAP (143 / 993) | 🚧 next |
 | Storage | ✅ SQLite metadata + deduplicated, zstd-compressed message files |
 | Setup wizard and automatic DNS | 🚧 planned |
-| SPF / DKIM / DMARC | 🚧 planned |
+| SPF / DKIM / DMARC | ✅ DKIM signing (RSA-2048 and Ed25519 per domain), DNS records shown by `domain add` / `domain dns`; 🚧 checks on incoming mail |
 | Web panel, webmail, JMAP | later phases |
 
 ## Quick start (development)
@@ -38,7 +38,7 @@ options. rexmail aims for:
 ```sh
 cargo build --release
 cp rexmail.example.toml rexmail.toml   # set server.hostname, data_dir, ports
-./target/release/rexmail -c rexmail.toml domain add example.com
+./target/release/rexmail -c rexmail.toml domain add example.com     # prints the DNS records to publish
 ./target/release/rexmail -c rexmail.toml user add you@example.com   # prints a generated password
 ./target/release/rexmail -c rexmail.toml serve
 ```
@@ -67,12 +67,13 @@ The image runs as a non-root user; to bind ports below 1024 give it
 | `rexmail-tls` | rustls setup and STARTTLS-capable streams |
 | `rexmail-smtp` | The SMTP server |
 | `rexmail-queue` | Outbound delivery to other servers |
+| `rexmail-mailauth` | DKIM keys and signing; SPF/DKIM/DMARC checks next |
 | `rexmail-imap` | The IMAP server |
 
 Protocols are written in this repository. Well-tested crates are used for
-TLS (rustls) and, as they are added, for message parsing and email
-authentication (`mail-parser`, `mail-auth`), always behind rexmail's own
-interfaces so they can be replaced.
+TLS (rustls), DNS (hickory), message parsing (`mail-parser`) and email
+authentication (`mail-auth`), always behind rexmail's own interfaces so they
+can be replaced.
 
 ## Security
 

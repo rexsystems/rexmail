@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 base64 = "0.23.1"
 rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
+rexmail-mailauth = { version = "0.1.0", path = "../rexmail-mailauth" }
 rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
 rexmail-tls = { version = "0.1.0", path = "../rexmail-tls" }
 thiserror = "2.0.21"
@@ -22,6 +23,7 @@ workspace = true
 
 [dev-dependencies]
 base64 = "0.23.1"
+rexmail-mailauth = { path = "../rexmail-mailauth" }
 rustls = "0.23.49"
 tempfile = "3.27.0"
 tokio-rustls = "0.26.6"

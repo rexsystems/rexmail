@@ -27,6 +27,7 @@ fn env() -> Env {
     store
         .add_alias("hello@example.com", "alice@example.com")
         .unwrap();
+    rexmail_mailauth::ensure_keys(&store, "example.com", 1_797_086_400).unwrap();
     let (tls, cert) = rexmail_tls::self_signed("mail.example.com").unwrap();
     let ctx = Arc::new(SmtpContext {
         auth: Arc::new(Authenticator::new(
@@ -42,6 +43,7 @@ fn env() -> Env {
         timeout: Duration::from_secs(10),
         max_connections: 10,
         queue_wake: Default::default(),
+        dkim: Default::default(),
     });
     Env {
         _dir: dir,
@@ -241,23 +243,33 @@ async fn submission_requires_tls_and_auth() {
             .await
             .starts_with("553")
     );
-    assert!(
-        c.cmd("MAIL FROM:<hello@example.com>")
-            .await
-            .starts_with("250")
-    );
-    assert!(
-        c.cmd("RCPT TO:<friend@remote.example>")
-            .await
-            .starts_with("250")
-    );
-    assert!(c.cmd("RCPT TO:<bob@example.com>").await.starts_with("250"));
-    assert!(c.cmd("DATA").await.starts_with("354"));
-    assert!(
-        c.cmd("Subject: hi\r\n\r\nbody\r\n.")
-            .await
-            .starts_with("250")
-    );
+    // The From header must also be an address alice may send as.
+    for (data, code) in [
+        ("Subject: no from\r\n\r\nbody\r\n.", "550"),
+        (
+            "From: bob@example.com\r\nSubject: hi\r\n\r\nbody\r\n.",
+            "550",
+        ),
+        (
+            "From: Alice <hello@example.com>\r\nTo: friend@remote.example\r\nSubject: hi\r\n\r\nbody\r\n.",
+            "250",
+        ),
+    ] {
+        assert!(
+            c.cmd("MAIL FROM:<hello@example.com>")
+                .await
+                .starts_with("250")
+        );
+        assert!(
+            c.cmd("RCPT TO:<friend@remote.example>")
+                .await
+                .starts_with("250")
+        );
+        assert!(c.cmd("RCPT TO:<bob@example.com>").await.starts_with("250"));
+        assert!(c.cmd("DATA").await.starts_with("354"));
+        let r = c.cmd(data).await;
+        assert!(r.starts_with(code), "{data:?}: {r}");
+    }
 
     let due = e.store.due(10).unwrap();
     assert_eq!(due.len(), 1);
@@ -266,6 +278,14 @@ async fn submission_requires_tls_and_auth() {
     let raw = String::from_utf8(e.store.read_blob(&due[0].blob).unwrap()).unwrap();
     assert!(raw.starts_with("Received: ") && raw.contains("with ESMTPSA"));
     assert!(!raw.contains("Return-Path"));
+    // Signed with both keys of example.com, after the missing headers were
+    // added, so they are covered by the signature.
+    assert_eq!(raw.matches("DKIM-Signature: ").count(), 2);
+    assert!(raw.contains("d=example.com") && raw.contains("s=rsa202612"));
+    let sig_end = raw.rfind("DKIM-Signature: ").unwrap();
+    let date = raw.find("\r\nDate: ").unwrap();
+    let mid = raw.find("\r\nMessage-ID: <").unwrap();
+    assert!(date > sig_end && mid > sig_end);
 }
 
 #[tokio::test]
