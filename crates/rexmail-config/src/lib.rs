@@ -142,6 +142,51 @@ pub struct FilterConfig {
     /// default: it delays first mail from every new sender by minutes.
     #[serde(default)]
     pub greylist: GreylistConfig,
+    /// Scan mail for viruses through a ClamAV daemon. Off by default.
+    #[serde(default)]
+    pub antivirus: AntivirusConfig,
+}
+
+/// Virus scanning settings, under `[filter.antivirus]`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AntivirusConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Where clamd listens: `host:port` or a Unix socket path.
+    #[serde(default = "default_clamd")]
+    pub clamd: String,
+    /// Seconds to wait for a scan.
+    #[serde(default = "default_clamd_timeout")]
+    pub timeout_seconds: u64,
+    /// When clamd is down or can't scan a message: `"retry"` asks the
+    /// sender to try later (mail waits, nothing unscanned gets in),
+    /// `"accept"` takes it unscanned.
+    #[serde(default = "default_on_scan_error")]
+    pub on_error: String,
+}
+
+impl Default for AntivirusConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            clamd: default_clamd(),
+            timeout_seconds: default_clamd_timeout(),
+            on_error: default_on_scan_error(),
+        }
+    }
+}
+
+fn default_clamd() -> String {
+    "127.0.0.1:3310".into()
+}
+
+fn default_clamd_timeout() -> u64 {
+    60
+}
+
+fn default_on_scan_error() -> String {
+    "retry".into()
 }
 
 /// Greylisting settings, under `[filter.greylist]`.
@@ -195,6 +240,7 @@ impl Default for FilterConfig {
             blocklist_points: default_blocklist_points(),
             quarantine_days: default_quarantine_days(),
             greylist: GreylistConfig::default(),
+            antivirus: AntivirusConfig::default(),
         }
     }
 }
@@ -363,6 +409,28 @@ impl Config {
                 "limits.max_message_size is too small".into(),
             ));
         }
+        let av = &self.filter.antivirus;
+        if av.enabled {
+            if !matches!(av.on_error.as_str(), "retry" | "accept") {
+                return Err(ConfigError::Invalid(
+                    "filter.antivirus.on_error must be \"retry\" or \"accept\"".into(),
+                ));
+            }
+            if av.timeout_seconds == 0 || av.timeout_seconds > 600 {
+                return Err(ConfigError::Invalid(
+                    "filter.antivirus.timeout_seconds must be between 1 and 600".into(),
+                ));
+            }
+            let c = av.clamd.trim();
+            let tcp = c
+                .rsplit_once(':')
+                .is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok());
+            if !c.starts_with('/') && !tcp {
+                return Err(ConfigError::Invalid(
+                    "filter.antivirus.clamd must be host:port or a Unix socket path".into(),
+                ));
+            }
+        }
         let g = &self.filter.greylist;
         if g.enabled {
             if g.delay_minutes == 0 || g.delay_minutes > 60 {
@@ -404,6 +472,21 @@ mod tests {
             "{base}[filter.greylist]\nenabled = true\ndelay_minutes = 60\nretry_window_hours = 1\n"
         );
         assert!(Config::from_toml(&never).is_err());
+    }
+
+    #[test]
+    fn antivirus_is_off_unless_asked() {
+        let base = "[server]\nhostname = \"mail.example.com\"\n";
+        assert!(!Config::from_toml(base).unwrap().filter.antivirus.enabled);
+        let on = format!(
+            "{base}[filter.antivirus]\nenabled = true\nclamd = \"/run/clamav/clamd.ctl\"\n"
+        );
+        let cfg = Config::from_toml(&on).unwrap();
+        assert_eq!(cfg.filter.antivirus.on_error, "retry");
+        let bad = format!("{base}[filter.antivirus]\nenabled = true\non_error = \"maybe\"\n");
+        assert!(Config::from_toml(&bad).is_err());
+        let bad = format!("{base}[filter.antivirus]\nenabled = true\nclamd = \"clamav\"\n");
+        assert!(Config::from_toml(&bad).is_err());
     }
 
     #[test]

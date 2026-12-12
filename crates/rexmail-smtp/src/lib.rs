@@ -69,6 +69,18 @@ pub struct SmtpContext {
     /// Asks unknown senders to try again later. `None`, the default,
     /// takes mail on the first try.
     pub greylist: Option<Greylist>,
+    /// Scans every message through clamd before taking it. `None`, the
+    /// default, scans nothing.
+    pub antivirus: Option<Antivirus>,
+}
+
+/// Virus scanning settings.
+#[derive(Debug, Clone)]
+pub struct Antivirus {
+    pub clamd: rexmail_filter::antivirus::Clamd,
+    /// When clamd can't be reached or can't scan a message: `true` asks
+    /// the sender to try again later, `false` takes the message unscanned.
+    pub retry_on_error: bool,
 }
 
 /// Greylisting: a sender, its network and a recipient seen for the first
@@ -804,6 +816,32 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
     s.reset_transaction();
     if too_big {
         return send(conn, "552 5.3.4 Message too big").await;
+    }
+    if let Some(av) = &ctx.antivirus {
+        use rexmail_filter::antivirus::Scan;
+        match av.clamd.scan(&body).await {
+            Ok(Scan::Clean) => {}
+            Ok(Scan::Infected(name)) => {
+                warn!(session = s.id, peer = %s.peer, from = %mail_from, virus = %name, "refused a message with a virus");
+                return send(
+                    conn,
+                    &format!("554 5.7.1 Refused: the message carries a virus ({name})"),
+                )
+                .await;
+            }
+            Err(e) if av.retry_on_error => {
+                warn!(session = s.id, "virus scan failed, asking to retry: {e}");
+                return send(
+                    conn,
+                    "451 4.3.0 The message couldn't be scanned for viruses, try again later",
+                )
+                .await;
+            }
+            Err(e) => warn!(
+                session = s.id,
+                "virus scan failed, taking the message unscanned: {e}"
+            ),
+        }
     }
 
     let tls = conn.get_ref().is_tls();

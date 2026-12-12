@@ -39,6 +39,7 @@ async fn remote(store: Store, tls: bool) -> (SocketAddr, tokio_rustls::TlsConnec
         delivery: Arc::new(rexmail_delivery::Delivery::new(store.clone(), MX)),
         filter: None,
         greylist: None,
+        antivirus: None,
     });
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();

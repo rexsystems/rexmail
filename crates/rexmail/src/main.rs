@@ -421,6 +421,7 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
                 skip_loopback: true,
             }
         }),
+        antivirus: antivirus(&fc.antivirus)?,
     });
 
     let mut tasks = tokio::task::JoinSet::new();
@@ -626,4 +627,19 @@ async fn maintenance(store: Store) {
             Err(e) => warn!("cleanup failed: {e}"),
         }
     }
+}
+
+/// The virus scanner from the config, when it's switched on.
+fn antivirus(
+    c: &rexmail_config::AntivirusConfig,
+) -> anyhow::Result<Option<rexmail_smtp::Antivirus>> {
+    if !c.enabled {
+        return Ok(None);
+    }
+    let addr = rexmail_filter::antivirus::ClamdAddr::parse(&c.clamd).map_err(anyhow::Error::msg)?;
+    info!("scanning mail for viruses with clamd at {addr}");
+    Ok(Some(rexmail_smtp::Antivirus {
+        clamd: rexmail_filter::antivirus::Clamd::new(addr, Duration::from_secs(c.timeout_seconds)),
+        retry_on_error: c.on_error != "accept",
+    }))
 }

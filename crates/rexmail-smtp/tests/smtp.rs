@@ -52,6 +52,7 @@ fn env_with(filter: Option<Arc<rexmail_filter::Filter>>) -> Env {
         )),
         filter,
         greylist: None,
+        antivirus: None,
     });
     Env {
         _dir: dir,
@@ -309,6 +310,7 @@ async fn spam_goes_to_junk_or_quarantine_by_score() {
         ctx: Arc::new(SmtpContext {
             filter: Some(Arc::new(filter)),
             greylist: None,
+            antivirus: None,
             ..clone_ctx(&e.ctx)
         }),
         ..e
@@ -374,6 +376,7 @@ async fn very_spammy_mail_is_refused_unless_allowed() {
         ctx: Arc::new(SmtpContext {
             filter: Some(Arc::new(filter)),
             greylist: None,
+            antivirus: None,
             ..clone_ctx(&e.ctx)
         }),
         ..e
@@ -411,6 +414,7 @@ fn clone_ctx(c: &SmtpContext) -> SmtpContext {
         delivery: c.delivery.clone(),
         filter: c.filter.clone(),
         greylist: c.greylist,
+        antivirus: c.antivirus.clone(),
     }
 }
 
@@ -812,4 +816,83 @@ fn greylist_keys_group_networks_and_bounce_addresses() {
     assert_eq!(a, "192.0.2.0/24|bounce-#-#@example.org|a@example.com");
     let c = greylist_key("2001:db8:1:2:3::4".parse().unwrap(), "", "a@example.com");
     assert_eq!(c, "2001:db8:1:2::/64|<>|a@example.com");
+}
+
+/// A stand-in for clamd that finds a "virus" in any message holding
+/// `TEST-VIRUS-MARKER`.
+async fn fake_clamd() -> std::net::SocketAddr {
+    use tokio::io::AsyncReadExt;
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut cmd = [0u8; 10];
+                s.read_exact(&mut cmd).await.unwrap();
+                let mut got = Vec::new();
+                loop {
+                    let mut len = [0u8; 4];
+                    s.read_exact(&mut len).await.unwrap();
+                    let n = u32::from_be_bytes(len) as usize;
+                    if n == 0 {
+                        break;
+                    }
+                    let mut b = vec![0; n];
+                    s.read_exact(&mut b).await.unwrap();
+                    got.extend(b);
+                }
+                let found = got.windows(17).any(|w| w == b"TEST-VIRUS-MARKER");
+                let answer: &[u8] = if found {
+                    b"stream: Test-Marker FOUND\0"
+                } else {
+                    b"stream: OK\0"
+                };
+                s.write_all(answer).await.unwrap();
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn viruses_are_refused_and_a_missing_scanner_holds_mail() {
+    use rexmail_filter::antivirus::{Clamd, ClamdAddr};
+    let e = env();
+    let clamd = fake_clamd().await;
+    let mut ctx = clone_ctx(&e.ctx);
+    ctx.antivirus = Some(rexmail_smtp::Antivirus {
+        clamd: Clamd::new(ClamdAddr::Tcp(clamd.to_string()), Duration::from_secs(5)),
+        retry_on_error: true,
+    });
+    let addr = start(Arc::new(ctx), Mode::Inbound).await;
+    let clean = "From: a@sender.example.net\r\nSubject: hi\r\n\r\nhello";
+    let r = send_inbound(addr, "a@sender.example.net", clean).await;
+    assert!(r.starts_with("250"), "{r}");
+    let bad = "From: a@sender.example.net\r\nSubject: hi\r\n\r\nTEST-VIRUS-MARKER";
+    let r = send_inbound(addr, "a@sender.example.net", bad).await;
+    assert!(r.starts_with("554 5.7.1"), "{r}");
+    assert!(r.contains("Test-Marker"), "{r}");
+
+    // clamd down: wait and retry, or take it unscanned, as configured.
+    let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead = gone.local_addr().unwrap();
+    drop(gone);
+    for (retry, want) in [(true, "451 4.3.0"), (false, "250")] {
+        let mut ctx = clone_ctx(&e.ctx);
+        ctx.antivirus = Some(rexmail_smtp::Antivirus {
+            clamd: Clamd::new(ClamdAddr::Tcp(dead.to_string()), Duration::from_secs(5)),
+            retry_on_error: retry,
+        });
+        let addr = start(Arc::new(ctx), Mode::Inbound).await;
+        let r = send_inbound(addr, "a@sender.example.net", clean).await;
+        assert!(r.starts_with(want), "{retry}: {r}");
+    }
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    let inbox = e.store.mailbox(alice.id, "INBOX").unwrap().unwrap();
+    assert_eq!(e.store.messages(inbox.id).unwrap().len(), 2);
 }

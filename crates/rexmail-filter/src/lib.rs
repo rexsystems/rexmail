@@ -1,6 +1,7 @@
 //! Checks on mail that arrives from other servers: who sent it (SPF, DKIM,
 //! DMARC, ARC, reverse DNS) and, built on that, how likely it is to be spam.
 
+pub mod antivirus;
 pub mod auth;
 pub mod bayes;
 pub mod content;
