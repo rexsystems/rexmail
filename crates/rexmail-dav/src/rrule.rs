@@ -11,7 +11,7 @@ use crate::time::{
 };
 
 /// Most periods one walk looks at.
-const MAX_PERIODS: u32 = 500_000;
+const MAX_PERIODS: u32 = 200_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Freq {

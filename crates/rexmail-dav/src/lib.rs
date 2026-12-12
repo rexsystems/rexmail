@@ -77,6 +77,8 @@ const RATE_BURST: f64 = 600.0;
 const RATE_PER_SEC: f64 = 30.0;
 /// Requests one account may have running at once.
 const MAX_INFLIGHT: usize = 16;
+/// Invitation and reply emails one account may send per hour.
+pub const MAX_IMIP_PER_HOUR: u32 = 200;
 
 /// The prefix every CalDAV and CardDAV path starts with.
 pub const BASE: &str = "/dav";
@@ -108,6 +110,8 @@ pub struct Dav {
     logins: Mutex<HashMap<[u8; 32], (i64, Instant)>>,
     buckets: Mutex<HashMap<i64, Bucket>>,
     provisioned: Mutex<HashSet<(i64, String)>>,
+    /// Emails sent per account in the current hour.
+    imip_sent: Mutex<HashMap<i64, (Instant, u32)>>,
 }
 
 impl Dav {
@@ -135,6 +139,7 @@ impl Dav {
             logins: Mutex::new(HashMap::new()),
             buckets: Mutex::new(HashMap::new()),
             provisioned: Mutex::new(HashSet::new()),
+            imip_sent: Mutex::new(HashMap::new()),
         }
     }
 
@@ -181,6 +186,19 @@ impl Dav {
                 }
             }
         });
+    }
+
+    /// Counts one scheduling email for an account; false when it has sent
+    /// its hourly share, so a calendar can't be turned into a mass mailer.
+    pub(crate) fn may_send_imip(&self, account: i64) -> bool {
+        let mut m = self.imip_sent.lock().unwrap_or_else(|p| p.into_inner());
+        m.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(3600));
+        let e = m.entry(account).or_insert((Instant::now(), 0));
+        if e.1 >= MAX_IMIP_PER_HOUR {
+            return false;
+        }
+        e.1 += 1;
+        true
     }
 
     /// Takes a request slot for an account; `None` when it is over its
@@ -519,5 +537,51 @@ async fn serve_inner(state: RouteState, req: Request, at_root: bool) -> Response
     {
         Ok(r) => r,
         Err(e) => internal(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dav() -> (tempfile::TempDir, Arc<Dav>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let auth = Arc::new(Authenticator::new(
+            store.clone(),
+            5,
+            Duration::from_secs(60),
+        ));
+        let dav = Arc::new(Dav::with_db(Db::memory().unwrap(), store, auth, None));
+        (dir, dav)
+    }
+
+    #[test]
+    fn invitation_mail_is_limited() {
+        let (_dir, dav) = dav();
+        for _ in 0..MAX_IMIP_PER_HOUR {
+            assert!(dav.may_send_imip(1));
+        }
+        assert!(!dav.may_send_imip(1));
+        assert!(dav.may_send_imip(2), "per account");
+    }
+
+    #[tokio::test]
+    async fn requests_are_limited() {
+        let (_dir, dav) = dav();
+        let mut slots = Vec::new();
+        for _ in 0..MAX_INFLIGHT {
+            slots.push(dav.admit(1).unwrap());
+        }
+        assert!(dav.admit(1).is_none(), "too many at once");
+        slots.pop();
+        assert!(dav.admit(1).is_some(), "a finished request frees its place");
+        drop(slots);
+        let mut admitted = 0;
+        while dav.admit(2).is_some() {
+            admitted += 1;
+            assert!(admitted <= RATE_BURST as usize + 10);
+        }
+        assert!(admitted >= RATE_BURST as usize - 5);
     }
 }

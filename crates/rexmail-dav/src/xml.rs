@@ -290,9 +290,6 @@ pub fn parse(input: &str) -> Result<Element, XmlError> {
             Event::Decl(_) | Event::PI(_) | Event::Comment(_) => {}
             Event::Eof => break,
         }
-        if input.len() > 64 * 1024 * 1024 {
-            return Err(XmlError::TooBig);
-        }
     }
     if !stack.is_empty() {
         return Err(XmlError::Syntax("unclosed element".into()));
@@ -376,12 +373,6 @@ impl Writer {
 
     pub fn is_empty(&self) -> bool {
         self.out.is_empty()
-    }
-
-    /// Writes an element that came in a request, empty: the name of a
-    /// property that wasn't found, say.
-    pub fn empty_name(&mut self, ns: &str, name: &str) -> &mut Self {
-        self.empty(ns, name)
     }
 
     fn tag(&self, ns: &str, name: &str) -> (String, String) {

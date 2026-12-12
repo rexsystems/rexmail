@@ -486,6 +486,10 @@ fn send_imip(
     let Some(delivery) = dav.delivery.clone() else {
         return false;
     };
+    if !dav.may_send_imip(sender) {
+        tracing::warn!("dav: account {sender} sent too many invitations this hour");
+        return false;
+    }
     let method = msg.value("METHOD").unwrap_or("REQUEST").to_owned();
     let mut boundary = [0u8; 12];
     getrandom::fill(&mut boundary).expect("the system has no randomness");

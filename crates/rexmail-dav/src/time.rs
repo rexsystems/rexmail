@@ -356,7 +356,12 @@ impl VTimezone {
             let start = DateTime::from_prop(o.prop("DTSTART")?)?.civil;
             let offset_from = parse_offset(o.value("TZOFFSETFROM")?)?;
             let offset_to = parse_offset(o.value("TZOFFSETTO")?)?;
-            let rule = o.value("RRULE").and_then(|r| rrule::Rule::parse(r).ok());
+            // Real zone rules change at most monthly; anything finer would
+            // only make every time conversion slow.
+            let rule = o
+                .value("RRULE")
+                .and_then(|r| rrule::Rule::parse(r).ok())
+                .filter(|r| r.freq >= rrule::Freq::Monthly);
             let mut rdates = Vec::new();
             for p in o.props_named("RDATE") {
                 for v in p.value.split(',') {
@@ -653,5 +658,20 @@ RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\nEND:V
             &Zone::Named("My Zone".into()),
         );
         assert_eq!(back, Civil::new(2026, 7, 1, 12, 0, 0));
+    }
+
+    #[test]
+    fn absurd_zone_rules_are_ignored() {
+        let data = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Busy\r\n\
+BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\n\
+RRULE:FREQ=SECONDLY;COUNT=100000000\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n";
+        let cal = &crate::vobject::parse(data).unwrap()[0];
+        let mut z = Zones::new(Some(cal), None);
+        let t = DateTime::parse("20260701T120000", None, Some("Busy")).unwrap();
+        let started = std::time::Instant::now();
+        for _ in 0..1000 {
+            assert_eq!(z.to_utc(&t), Civil::new(2026, 7, 1, 11, 0, 0).as_secs());
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 }
