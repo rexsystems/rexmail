@@ -22,6 +22,7 @@ import { DomainDnsPage } from "@/pages/domain-dns";
 import { DomainsPage } from "@/pages/domains";
 import { CalendarsPage } from "@/pages/calendars";
 import { FiltersPage } from "@/pages/filters";
+import { ScheduledPage } from "@/pages/scheduled";
 import { LoginPage } from "@/pages/login";
 import { MailImportPage } from "@/pages/mail-import";
 import { MailPage } from "@/pages/mail";
@@ -117,6 +118,7 @@ export function App() {
         <Route path="calendars" element={<CalendarsPage />} />
         <Route path="import" element={<MailImportPage />} />
         <Route path="filters" element={<FiltersPage />} />
+        <Route path="scheduled" element={<ScheduledPage />} />
         <Route
           path="temporary-addresses"
           element={<TemporaryAddressesPage />}

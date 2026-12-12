@@ -17,6 +17,7 @@ mod jmap;
 mod mail;
 mod quota;
 mod rules;
+mod scheduled;
 mod spam;
 pub mod time;
 mod tls;
@@ -41,6 +42,9 @@ pub use quota::{
 pub use rules::{
     MAX_FORWARDS, MAX_SCRIPT_BYTES, MAX_SCRIPTS, MAX_VACATION_BYTES, MailRules, SieveScript,
     valid_script_name,
+};
+pub use scheduled::{
+    MAX_SCHEDULE_AHEAD, MAX_SCHEDULED, NewScheduled, Scheduled, ScheduledStatus, check_send_at,
 };
 pub use spam::{
     DEFAULT_JUNK_SCORE, DEFAULT_QUARANTINE_SCORE, Destination, ListEntry, ListKind, QuarantineItem,

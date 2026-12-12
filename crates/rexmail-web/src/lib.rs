@@ -365,6 +365,11 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             "/mail/mailboxes/{id}/messages/{uid}/attachments/{index}",
             get(mail::attachment),
         )
+        .route("/mail/scheduled", get(mail::scheduled))
+        .route(
+            "/mail/scheduled/{id}",
+            delete(mail::cancel_scheduled).patch(mail::move_scheduled),
+        )
         .route("/mail/flags", post(mail::set_flags))
         .route("/mail/move", post(mail::move_messages))
         .route("/mail/delete", post(mail::delete_messages))

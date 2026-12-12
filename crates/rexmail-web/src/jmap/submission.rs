@@ -1,8 +1,9 @@
 //! Identity and EmailSubmission: who an account sends as, and sending.
 //!
-//! A submission is sent at once and not kept, so `EmailSubmission/get`
-//! finds nothing later; that is what RFC 8621 allows for a server
-//! without delayed sending.
+//! A submission without `sendAt` is sent at once and not kept, so
+//! `EmailSubmission/get` finds nothing later. One with a `sendAt` in the
+//! future is held: it shows as pending until it goes, and setting its
+//! `undoStatus` to `canceled` calls it off.
 
 use super::{
     Call, MethodError, MethodResult, Responses, check_state, email_set, get_ids, parse_id,
@@ -12,7 +13,10 @@ use crate::mail::identities;
 use base64::Engine as _;
 use mail_parser::MessageParser;
 use rexmail_delivery::SubmitError;
-use rexmail_store::{normalize_address, now, time::utc_date};
+use rexmail_store::{
+    Scheduled, normalize_address, now,
+    time::{parse_utc_date, utc_date},
+};
 use serde_json::{Map, Value, json};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -125,31 +129,83 @@ pub(crate) fn identity_set(call: &mut Call<'_>, args: &Map<String, Value>) -> Me
 
 // ---------------------------------------------------------------- submissions
 
-/// Submissions aren't kept, so their state only counts sends.
+/// Sent submissions aren't kept, so their state counts sends, and the
+/// held ones add their own fingerprint.
 static SENT: AtomicU64 = AtomicU64::new(0);
 
-fn submission_state() -> String {
-    SENT.load(Ordering::Relaxed).to_string()
+fn submission_state(call: &Call<'_>) -> MethodResult<String> {
+    Ok(format!(
+        "{}.{}",
+        SENT.load(Ordering::Relaxed),
+        call.st().scheduled_state(call.account())?
+    ))
+}
+
+fn held_id(id: i64) -> String {
+    format!("Q{id}")
+}
+
+fn parse_held(id: &str) -> Option<i64> {
+    id.strip_prefix('Q')?.parse().ok()
+}
+
+fn held_json(m: &Scheduled) -> Value {
+    json!({
+        "id": held_id(m.id),
+        "identityId": Value::Null,
+        "emailId": Value::Null,
+        "threadId": Value::Null,
+        "envelope": {
+            "mailFrom": Value::Null,
+            "rcptTo": m.rcpts.iter().map(|r| json!({ "email": r, "parameters": Value::Null })).collect::<Vec<_>>(),
+        },
+        "sendAt": utc_date(m.send_at),
+        "undoStatus": "pending",
+        "deliveryStatus": Value::Null,
+        "dsnBlobIds": [],
+        "mdnBlobIds": [],
+    })
 }
 
 pub(crate) fn get(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResult {
     call.check_account(args)?;
-    let ids = get_ids(call, args)?.unwrap_or_default();
+    let held = call.st().scheduled_for(call.account())?;
+    let ids = get_ids(call, args)?;
+    let mut list = Vec::new();
+    let mut not_found = Vec::new();
+    match ids {
+        None => list.extend(held.iter().map(held_json)),
+        Some(ids) => {
+            for id in ids {
+                match parse_held(&id).and_then(|n| held.iter().find(|m| m.id == n)) {
+                    Some(m) => list.push(held_json(m)),
+                    None => not_found.push(id),
+                }
+            }
+        }
+    }
     Ok(json!({
         "accountId": call.user.account_id(),
-        "state": submission_state(),
-        "list": [],
-        "notFound": ids,
+        "state": submission_state(call)?,
+        "list": list,
+        "notFound": not_found,
     }))
 }
 
 pub(crate) fn changes(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResult {
     call.check_account(args)?;
     let since = args.get("sinceState").and_then(Value::as_str).unwrap_or("");
+    let now_state = submission_state(call)?;
+    if since != now_state {
+        return Err(MethodError::new(
+            "cannotCalculateChanges",
+            "fetch the submissions again",
+        ));
+    }
     Ok(json!({
         "accountId": call.user.account_id(),
         "oldState": since,
-        "newState": submission_state(),
+        "newState": now_state,
         "hasMoreChanges": false,
         "created": [],
         "updated": [],
@@ -159,13 +215,19 @@ pub(crate) fn changes(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodR
 
 pub(crate) fn query(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResult {
     call.check_account(args)?;
+    let ids: Vec<String> = call
+        .st()
+        .scheduled_for(call.account())?
+        .iter()
+        .map(|m| held_id(m.id))
+        .collect();
     Ok(json!({
         "accountId": call.user.account_id(),
-        "queryState": submission_state(),
+        "queryState": submission_state(call)?,
         "canCalculateChanges": false,
         "position": 0,
-        "ids": [],
-        "total": 0,
+        "total": ids.len(),
+        "ids": ids,
     }))
 }
 
@@ -334,6 +396,43 @@ fn send(call: &Call<'_>, obj: &Map<String, Value>) -> MethodResult<Result<Value,
     let message = strip_bcc(&raw);
     let ctx = call.ctx.clone();
     let account = call.account();
+    let send_at = match obj.get("sendAt") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_str().and_then(parse_utc_date) {
+            Some(t) if t > now() => Some(t),
+            Some(_) => None,
+            None => {
+                return Ok(Err(set_error(
+                    "invalidProperties",
+                    "sendAt must be a UTC date",
+                )));
+            }
+        },
+    };
+    if let Some(t) = send_at {
+        let held = call.rt.block_on(async move {
+            ctx.delivery
+                .schedule(account, rcpts, message, "HTTPSA", false, t)
+                .await
+        });
+        return match held {
+            Ok(h) => {
+                tracing::info!(account, ip = %call.user.ip, "jmap: message held to send later");
+                Ok(Ok(json!({
+                    "id": held_id(h.id),
+                    "identityId": obj.get("identityId"),
+                    "emailId": email,
+                    "threadId": super::thread_id(meta.id),
+                    "sendAt": utc_date(h.send_at),
+                    "undoStatus": "pending",
+                })))
+            }
+            Err(SubmitError::Store(rexmail_store::StoreError::Invalid(m))) => {
+                Ok(Err(set_error("invalidProperties", m)))
+            }
+            Err(e) => Ok(Err(send_error(e)?)),
+        };
+    }
     let sent = call.rt.block_on(async move {
         ctx.delivery
             .submit(account, rcpts, message, "HTTPSA", false)
@@ -358,7 +457,7 @@ fn send(call: &Call<'_>, obj: &Map<String, Value>) -> MethodResult<Result<Value,
 
 pub(crate) fn set(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResult<Responses> {
     call.check_account(args)?;
-    let old = submission_state();
+    let old = submission_state(call)?;
     check_state(args, &old)?;
     let sa = set_args(call, args)?;
     let mut res = super::SetResult::default();
@@ -373,7 +472,7 @@ pub(crate) fn set(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
                 sent.push((cid.clone(), id.clone(), email));
                 res.created.insert(
                     cid,
-                    json!({ "id": id, "sendAt": v["sendAt"], "undoStatus": "final" }),
+                    json!({ "id": id, "sendAt": v["sendAt"], "undoStatus": v["undoStatus"] }),
                 );
             }
             Err(e) => {
@@ -381,19 +480,46 @@ pub(crate) fn set(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
             }
         }
     }
-    for (id, _) in sa.update {
-        res.not_updated.insert(
-            id,
-            set_error("cannotUnsend", "mail is sent at once and can't be changed"),
-        );
+    for (id, patch) in sa.update {
+        let cancel =
+            patch.get("undoStatus").and_then(Value::as_str) == Some("canceled") && patch.len() == 1;
+        let held = parse_held(&id);
+        match (held, cancel) {
+            (Some(n), true) => {
+                if call.st().cancel_scheduled(call.account(), n)?.is_some() {
+                    res.updated.insert(id, Value::Null);
+                } else {
+                    res.not_updated.insert(
+                        id,
+                        set_error("cannotUnsend", "it has been sent or is being sent"),
+                    );
+                }
+            }
+            (Some(_), false) => {
+                res.not_updated.insert(
+                    id,
+                    set_error(
+                        "invalidProperties",
+                        "only undoStatus can change, to canceled",
+                    ),
+                );
+            }
+            (None, _) => {
+                res.not_updated.insert(
+                    id,
+                    set_error("cannotUnsend", "mail sent at once can't be changed"),
+                );
+            }
+        }
     }
     for id in sa.destroy {
         res.not_destroyed
             .insert(id, set_error("notFound", "no such submission"));
     }
+    let new_state = submission_state(call)?;
     let mut out: Responses = vec![(
         "EmailSubmission/set".into(),
-        res.into_json(call.user.account_id(), old, submission_state()),
+        res.into_json(call.user.account_id(), old, new_state),
     )];
     // onSuccessUpdateEmail / onSuccessDestroyEmail name submissions by id
     // or by "#creation id".

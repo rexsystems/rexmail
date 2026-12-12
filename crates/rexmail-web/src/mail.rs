@@ -886,6 +886,9 @@ pub struct Compose {
     draft_uid: Option<u32>,
     /// A message whose attachments go along, when forwarding.
     forward_from: Option<Reference>,
+    /// Hold the message and send it at this Unix time instead of now.
+    #[serde(default)]
+    send_at: Option<i64>,
 }
 
 /// `Name <a@b>` or `a@b` into a name and a checked address.
@@ -1143,6 +1146,25 @@ pub async fn send(
         return Err(ApiError::bad_request("add at least one recipient"));
     }
     let n = built.rcpts.len();
+    if let Some(t) = c.send_at {
+        let held = ctx
+            .delivery
+            .schedule(account, built.rcpts, built.raw, "HTTPSA", true, t)
+            .await?;
+        if let Some(uid) = c.draft_uid {
+            drop_draft(&ctx.store, account, uid)?;
+        }
+        user.audit(
+            &ctx,
+            "mail.schedule",
+            &format!("{n} recipient(s), to send at {t}"),
+        );
+        return Ok(Json(json!({
+            "message_id": built.message_id,
+            "scheduled": held.id,
+            "send_at": held.send_at,
+        })));
+    }
     let res = ctx
         .delivery
         .submit(account, built.rcpts, built.raw, "HTTPSA", true)
@@ -1242,6 +1264,121 @@ impl From<SubmitError> for ApiError {
     }
 }
 
+// ------------------------------------------------------- sending later
+
+fn held_json(m: &rexmail_store::Scheduled) -> Value {
+    json!({
+        "id": m.id,
+        "subject": m.subject,
+        "to": m.rcpts,
+        "send_at": m.send_at,
+        "status": m.status.as_str(),
+        "error": m.error,
+        "size": m.size,
+        "created_at": m.created_at,
+    })
+}
+
+/// The signed-in person's mail waiting to be sent, soonest first.
+pub async fn scheduled(State(ctx): State<Arc<WebContext>>, user: User) -> ApiResult<Json<Value>> {
+    let list: Vec<Value> = ctx
+        .store
+        .scheduled_for(user.info.id)?
+        .iter()
+        .map(held_json)
+        .collect();
+    Ok(Json(json!({ "scheduled": list })))
+}
+
+/// A held message as a draft again: the stored message, with a Bcc line
+/// for the recipients its To and Cc don't name.
+fn as_draft(raw: &[u8], rcpts: &[String]) -> Vec<u8> {
+    let shown: Vec<String> = MessageParser::default()
+        .parse_headers(raw)
+        .map(|m| {
+            let r = m.root();
+            [r.to(), r.cc()]
+                .into_iter()
+                .flatten()
+                .flat_map(|l| l.mailboxes())
+                .filter_map(|a| a.address().map(str::to_lowercase))
+                .collect()
+        })
+        .unwrap_or_default();
+    let hidden: Vec<&str> = rcpts
+        .iter()
+        .filter(|r| !shown.contains(&r.to_lowercase()))
+        .map(String::as_str)
+        .collect();
+    let mut out = Vec::with_capacity(raw.len() + 64);
+    if !hidden.is_empty() {
+        out.extend_from_slice(format!("Bcc: {}\r\n", hidden.join(", ")).as_bytes());
+    }
+    out.extend_from_slice(raw);
+    out
+}
+
+/// Calls off a held message and puts it back in Drafts.
+pub async fn cancel_scheduled(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let account = user.info.id;
+    let uid = ctx
+        .store
+        .run(move |st| -> ApiResult<u32> {
+            let Some(m) = st.cancel_scheduled(account, id)? else {
+                return Err(ApiError::not_found(
+                    "no such message waiting, or it is being sent right now",
+                ));
+            };
+            let raw = as_draft(&st.read_blob(&m.blob)?, &m.rcpts);
+            let drafts = special_mailbox(st, account, "Drafts")?;
+            let blob = st.put_blob(&raw)?;
+            Ok(st.append(
+                drafts.id,
+                &blob,
+                raw.len() as u32,
+                now(),
+                &["\\Draft".to_owned(), "\\Seen".to_owned()],
+            )?)
+        })
+        .await?;
+    user.audit(&ctx, "mail.schedule.cancel", &id.to_string());
+    Ok(Json(json!({ "draft_uid": uid })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveHeld {
+    /// The new time, or none to send it now.
+    send_at: Option<i64>,
+}
+
+/// Moves a held message to another time, or sends it now.
+pub async fn move_scheduled(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path(id): Path<i64>,
+    Json(b): Json<MoveHeld>,
+) -> ApiResult<Json<Value>> {
+    let at = b.send_at.unwrap_or(0);
+    if !ctx.store.move_scheduled(user.info.id, id, at)? {
+        return Err(ApiError::not_found(
+            "no such message waiting, or it is being sent right now",
+        ));
+    }
+    if b.send_at.is_none() {
+        ctx.delivery.send_due().await;
+    }
+    let left = ctx.store.scheduled(user.info.id, id)?;
+    Ok(Json(json!({
+        "sent": b.send_at.is_none() && left.is_none(),
+        "scheduled": left.as_ref().map(held_json),
+    })))
+}
+
 // ------------------------------------------------------- HTTP send API
 
 /// A message for `POST /api/v1/send`: either its parts, which the server
@@ -1269,6 +1406,8 @@ pub struct ApiSend {
     /// Keeps a copy in the sender's Sent folder.
     #[serde(default)]
     keep_sent: bool,
+    /// Hold the message and send it at this Unix time instead of now.
+    send_at: Option<i64>,
 }
 
 /// Sends mail for scripts and services, with an API key that has the
@@ -1320,6 +1459,7 @@ pub async fn api_send(
                 in_reply_to: None,
                 draft_uid: None,
                 forward_from: None,
+                send_at: None,
             };
             let built = build(&ctx, &user, &c, None)?;
             (built.raw, built.rcpts)
@@ -1329,6 +1469,25 @@ pub async fn api_send(
         return Err(ApiError::bad_request("add at least one recipient"));
     }
     let n = rcpts.len();
+    if let Some(t) = b.send_at {
+        let held = ctx
+            .delivery
+            .schedule(account, rcpts, raw, "HTTPSA", b.keep_sent, t)
+            .await?;
+        user.audit(
+            &ctx,
+            "mail.schedule",
+            &format!("{n} recipient(s), to send at {t}"),
+        );
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "message_id": held.message_id,
+                "scheduled": held.id,
+                "send_at": held.send_at,
+            })),
+        ));
+    }
     let res = ctx
         .delivery
         .submit(account, rcpts, raw, "HTTPSA", b.keep_sent)

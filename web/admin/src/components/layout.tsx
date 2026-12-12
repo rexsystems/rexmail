@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarDaysIcon,
+  CalendarClockIcon,
   ClockFadingIcon,
   SignpostIcon,
   DatabaseBackupIcon,
@@ -62,6 +63,7 @@ import { api, type Me } from "@/lib/api";
 import { bytes } from "@/lib/format";
 import { type Folder, folderLabel, type Role, useFolders } from "@/lib/mail";
 import { useSignOut } from "@/lib/session";
+import { useScheduled } from "@/pages/scheduled";
 import { cn } from "@/lib/utils";
 
 const adminLinks = [
@@ -181,6 +183,8 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
     onError: (e) => toast.error(e.message),
   });
 
+  const scheduled = useScheduled();
+  const waiting = scheduled.data?.scheduled.length ?? 0;
   const list = folders.data ?? [];
   const special = list.filter((f) => f.role);
   const custom = list.filter((f) => !f.role);
@@ -254,6 +258,15 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
         Mail
       </p>
       {special.map(row)}
+      {waiting > 0 && (
+        <NavLink to="/scheduled" onClick={onNavigate} className={linkClass}>
+          <CalendarClockIcon className="size-4 opacity-70" />
+          <span className="min-w-0 flex-1 truncate">Scheduled</span>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {waiting}
+          </span>
+        </NavLink>
+      )}
       <div className="flex items-center justify-between px-2 pt-4 pb-1">
         <p className="text-xs font-medium text-muted-foreground">Folders</p>
         <button

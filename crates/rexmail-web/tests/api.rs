@@ -189,6 +189,21 @@ async fn send_api_delivers_mail() {
         "{last}"
     );
 
+    // Held to send later: accepted, listed, not delivered yet.
+    let r = send(json!({
+        "to": ["ana@example.com"],
+        "subject": "Later",
+        "text": "x",
+        "send_at": rexmail_store::now() + 600,
+    }))
+    .await
+    .unwrap();
+    assert_eq!(r.status(), 202);
+    let v: Value = r.json().await.unwrap();
+    assert!(v["scheduled"].is_i64(), "{v}");
+    assert_eq!(inbox(&s.store, "ana@example.com").len(), got.len());
+    assert_eq!(s.store.scheduled_for(mihai.id).unwrap().len(), 1);
+
     // Only the key owner's own addresses.
     let r = send(json!({
         "from": "ana@example.com",

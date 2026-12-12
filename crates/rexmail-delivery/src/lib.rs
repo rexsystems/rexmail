@@ -20,8 +20,10 @@ use tracing::{info, warn};
 
 mod addressing;
 mod booking;
+mod later;
 
 pub use addressing::{add_footer, tag_subject};
+pub use later::{Held, without_date};
 
 /// Hands accepted mail to mailboxes and the queue.
 pub struct Delivery {
@@ -943,6 +945,78 @@ mod tests {
         assert_eq!(q.len(), 1);
         let out = String::from_utf8(st.read_blob(&q[0].blob).unwrap()).unwrap();
         assert!(out.ends_with("hello\r\n"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn held_mail_waits_for_its_time_and_then_goes_once() {
+        let (_d, dl, a, b) = setup();
+        let st = &dl.store;
+        let later = now() + 3600;
+        let with_date = b"From: alice@example.com\r\nTo: bob@example.com\r\nDate: Mon, 1 Jan 2024 00:00:00 +0000\r\nSubject: Report\r\n\r\nhello\r\n".to_vec();
+        // The usual checks happen when it is written.
+        let e = dl
+            .schedule(
+                a,
+                vec!["bob@example.com".into()],
+                msg("bob@example.com"),
+                "HTTPSA",
+                true,
+                later,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(e, SubmitError::FromNotAllowed));
+        let e = dl
+            .schedule(
+                a,
+                vec!["nobody@example.com".into()],
+                with_date.clone(),
+                "HTTPSA",
+                true,
+                later,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(e, SubmitError::NoSuchUser(_)));
+        assert!(
+            dl.schedule(
+                a,
+                vec!["bob@example.com".into()],
+                with_date.clone(),
+                "HTTPSA",
+                true,
+                now() - 1
+            )
+            .await
+            .is_err()
+        );
+
+        let held = dl
+            .schedule(
+                a,
+                vec!["bob@example.com".into()],
+                with_date,
+                "HTTPSA",
+                true,
+                later,
+            )
+            .await
+            .unwrap();
+        assert_eq!(dl.send_due().await, 0);
+        assert!(inbox_texts(st, b, "INBOX").is_empty(), "nothing goes early");
+        let list = st.scheduled_for(a).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].subject, "Report");
+
+        assert!(st.move_scheduled(a, held.id, 0).unwrap());
+        assert_eq!(dl.send_due().await, 1);
+        assert_eq!(dl.send_due().await, 0, "sent once");
+        let got = inbox_texts(st, b, "INBOX");
+        assert_eq!(got.len(), 1);
+        assert!(!got[0].contains("2024"), "dated when it went: {}", got[0]);
+        assert!(got[0].contains("Date: "), "{}", got[0]);
+        assert_eq!(inbox_texts(st, a, "Sent").len(), 1);
+        assert!(st.scheduled_for(a).unwrap().is_empty());
     }
 
     #[tokio::test]

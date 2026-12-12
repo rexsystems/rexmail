@@ -434,6 +434,53 @@ async fn mail_app_flow() {
         .await;
     assert_eq!(r[1][1]["notCreated"]["s"]["type"], "forbiddenFrom", "{r:?}");
 
+    // Sending later: held as pending, listed, then called off.
+    let at = rexmail_store::time::utc_date(rexmail_store::now() + 3600);
+    let r = ana
+        .call(json!([
+            ["Email/set", {
+                "accountId": ana.account,
+                "create": { "l": {
+                    "mailboxIds": { drafts.clone(): true },
+                    "from": [{ "email": "ana@example.com" }],
+                    "to": [{ "email": "mihai@example.com" }],
+                    "subject": "Mai târziu",
+                    "textBody": [{ "partId": "1", "type": "text/plain" }],
+                    "bodyValues": { "1": { "value": "Peste o oră." } }
+                } }
+            }, "c"],
+            ["EmailSubmission/set", {
+                "accountId": ana.account,
+                "create": { "s": { "identityId": identity, "emailId": "#l", "sendAt": at } }
+            }, "s"]
+        ]))
+        .await;
+    let held = &r[1][1]["created"]["s"];
+    assert_eq!(held["undoStatus"], "pending", "{r:?}");
+    assert_eq!(held["sendAt"], json!(at));
+    let hid = held["id"].as_str().unwrap().to_owned();
+    let got = ana.one("EmailSubmission/get", json!({})).await;
+    assert_eq!(got["list"][0]["id"], json!(hid), "{got:?}");
+    assert_eq!(
+        got["list"][0]["envelope"]["rcptTo"][0]["email"],
+        "mihai@example.com"
+    );
+    let q = other
+        .call(json!([["Email/query", { "accountId": other.account, "filter": { "subject": "Mai târziu" } }, "q"]]))
+        .await;
+    assert_eq!(q[0][1]["ids"], json!([]), "nothing goes early");
+    let r = ana
+        .one(
+            "EmailSubmission/set",
+            json!({ "update": { hid.clone(): { "undoStatus": "canceled" } } }),
+        )
+        .await;
+    assert!(r["updated"].get(&hid).is_some(), "{r:?}");
+    assert_eq!(
+        ana.one("EmailSubmission/get", json!({})).await["list"],
+        json!([])
+    );
+
     // A whole message imported from an upload.
     let raw = "From: x@example.org\r\nTo: ana@example.com\r\nSubject: importat\r\n\r\nvechi\r\n";
     let up: Value = ana

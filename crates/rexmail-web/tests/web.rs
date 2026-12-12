@@ -829,3 +829,148 @@ async fn app_passwords_are_shown_once_and_never_open_the_panel() {
     let (_, list) = call(&admin, &p, "GET", "/api/me/app-passwords", Value::Null).await;
     assert!(list["app_passwords"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn webmail_sends_later_and_calls_it_off() {
+    let p = start().await;
+    let admin = client();
+    assert_eq!(
+        login(&admin, &p, "admin@x.org", "admin password 1").await.0,
+        200
+    );
+    let (s, _) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/accounts",
+        json!({ "address": "ana@x.org", "password": "ana password 123", "role": "user" }),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let ana = client();
+    assert_eq!(
+        login(&ana, &p, "ana@x.org", "ana password 123").await.0,
+        200
+    );
+    let unread = |c: reqwest::Client| {
+        let p = &p;
+        async move {
+            let (_, boxes) = call(&c, p, "GET", "/api/mail/mailboxes", Value::Null).await;
+            boxes["mailboxes"][0]["unread"].as_i64().unwrap()
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    // A time that has passed is refused.
+    let (s, _) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/mail/send",
+        json!({ "to": ["ana@x.org"], "subject": "x", "text": "x", "send_at": now - 60 }),
+    )
+    .await;
+    assert_eq!(s, 400);
+
+    let (s, v) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/mail/send",
+        json!({
+            "to": ["ana@x.org"],
+            "bcc": ["admin@x.org"],
+            "subject": "Mâine dimineață",
+            "text": "Ne vedem la 9.",
+            "send_at": now + 3600,
+        }),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let first = v["scheduled"].as_i64().unwrap();
+    assert_eq!(unread(ana.clone()).await, 0, "nothing goes early");
+    let (_, list) = call(&admin, &p, "GET", "/api/mail/scheduled", Value::Null).await;
+    assert_eq!(list["scheduled"][0]["subject"], "Mâine dimineață");
+    assert_eq!(list["scheduled"][0]["status"], "pending");
+    // Only its sender sees it.
+    let (_, theirs) = call(&ana, &p, "GET", "/api/mail/scheduled", Value::Null).await;
+    assert_eq!(theirs["scheduled"], json!([]));
+    assert_eq!(
+        call(
+            &ana,
+            &p,
+            "DELETE",
+            &format!("/api/mail/scheduled/{first}"),
+            Value::Null
+        )
+        .await
+        .0,
+        404
+    );
+
+    // Send it now.
+    let (s, v) = call(
+        &admin,
+        &p,
+        "PATCH",
+        &format!("/api/mail/scheduled/{first}"),
+        json!({ "send_at": null }),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["sent"], true);
+    assert_eq!(unread(ana.clone()).await, 1);
+
+    // Another, called off: it comes back as a draft, Bcc and all.
+    let (_, v) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/mail/send",
+        json!({
+            "to": ["ana@x.org"],
+            "bcc": ["admin@x.org"],
+            "subject": "Răzgândit",
+            "text": "x",
+            "send_at": now + 7200,
+        }),
+    )
+    .await;
+    let second = v["scheduled"].as_i64().unwrap();
+    let (s, v) = call(
+        &admin,
+        &p,
+        "DELETE",
+        &format!("/api/mail/scheduled/{second}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let uid = v["draft_uid"].as_i64().unwrap();
+    let (_, boxes) = call(&admin, &p, "GET", "/api/mail/mailboxes", Value::Null).await;
+    let drafts = boxes["mailboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "drafts")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let (s, m) = call(
+        &admin,
+        &p,
+        "GET",
+        &format!("/api/mail/mailboxes/{drafts}/messages/{uid}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(s, 200, "{m}");
+    assert_eq!(m["subject"], "Răzgândit");
+    assert_eq!(m["bcc"][0]["address"], "admin@x.org", "{m}");
+    assert_eq!(unread(ana.clone()).await, 1);
+    let (_, list) = call(&admin, &p, "GET", "/api/mail/scheduled", Value::Null).await;
+    assert_eq!(list["scheduled"], json!([]));
+}

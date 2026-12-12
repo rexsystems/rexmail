@@ -326,8 +326,8 @@ async fn session(State(ctx): State<Arc<WebContext>>, user: JmapUser) -> Response
                         "mayCreateTopLevelMailbox": true,
                     },
                     SUBMISSION: {
-                        "maxDelayedSend": 0,
-                        "submissionExtensions": {},
+                        "maxDelayedSend": rexmail_store::MAX_SCHEDULE_AHEAD,
+                        "submissionExtensions": { "FUTURERELEASE": [] },
                     },
                     QUOTA: {},
                 },

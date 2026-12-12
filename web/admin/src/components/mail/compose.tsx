@@ -1,15 +1,41 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { PaperclipIcon, SendIcon, XIcon } from "lucide-react";
-import { createContext, use, useCallback, useMemo, useRef, useState } from "react";
+import {
+  ChevronDownIcon,
+  ClockIcon,
+  PaperclipIcon,
+  SendIcon,
+  XIcon,
+} from "lucide-react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
-import { bytes } from "@/lib/format";
+import { bytes, dateTime } from "@/lib/format";
 import { fileToUpload, useIdentities } from "@/lib/mail";
 
 export interface Draft {
@@ -46,6 +72,27 @@ function split(list: string): string[] {
     .filter(Boolean);
 }
 
+/** 8:00 local time, `days` days from today. */
+function morning(days: number): number {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  d.setHours(8, 0, 0, 0);
+  return Math.floor(d.getTime() / 1000);
+}
+
+/** 8:00 on the next Monday, never today. */
+function nextMonday(): number {
+  const day = new Date().getDay();
+  return morning((8 - day) % 7 || 7);
+}
+
+/** A unix time as the value of a datetime-local input. */
+function localInput(unix: number): string {
+  const d = new Date(unix * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function ComposeProvider({ children }: { children: React.ReactNode }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [key, setKey] = useState(0);
@@ -57,24 +104,40 @@ export function ComposeProvider({ children }: { children: React.ReactNode }) {
   return (
     <ComposeContext value={value}>
       {children}
-      {draft && <ComposeSheet key={key} initial={draft} onClose={() => setDraft(null)} />}
+      {draft && (
+        <ComposeSheet
+          key={key}
+          initial={draft}
+          onClose={() => setDraft(null)}
+        />
+      )}
     </ComposeContext>
   );
 }
 
-function ComposeSheet({ initial, onClose }: { initial: Draft; onClose: () => void }) {
+function ComposeSheet({
+  initial,
+  onClose,
+}: {
+  initial: Draft;
+  onClose: () => void;
+}) {
   const client = useQueryClient();
   const identities = useIdentities();
   const [open, setOpen] = useState(true);
   const [to, setTo] = useState(initial.to ?? "");
   const [cc, setCc] = useState(initial.cc ?? "");
   const [bcc, setBcc] = useState(initial.bcc ?? "");
-  const [showCopies, setShowCopies] = useState(Boolean(initial.cc || initial.bcc));
+  const [showCopies, setShowCopies] = useState(
+    Boolean(initial.cc || initial.bcc),
+  );
   const [subject, setSubject] = useState(initial.subject ?? "");
   const [text, setText] = useState(initial.text ?? "");
   const [from, setFrom] = useState(initial.from ?? "");
   const [files, setFiles] = useState<File[]>([]);
-  const [keepForwarded, setKeepForwarded] = useState(Boolean(initial.forwardFrom?.count));
+  const [keepForwarded, setKeepForwarded] = useState(
+    Boolean(initial.forwardFrom?.count),
+  );
   const fileInput = useRef<HTMLInputElement>(null);
   const draftUid = useRef(initial.draftUid);
   const sent = useRef(false);
@@ -103,11 +166,19 @@ function ComposeSheet({ initial, onClose }: { initial: Draft; onClose: () => voi
     };
   }
 
+  const [picking, setPicking] = useState(false);
+  const [pickedAt, setPickedAt] = useState(() => localInput(morning(1)));
+
   const send = useMutation({
-    mutationFn: async () => api.post<{ queued: number; local: number }>("/mail/send", await body()),
-    onSuccess: () => {
+    mutationFn: async (sendAt?: number) =>
+      api.post<{ scheduled?: number; send_at?: number }>("/mail/send", {
+        ...(await body()),
+        send_at: sendAt,
+      }),
+    onSuccess: (r) => {
       sent.current = true;
-      toast.success("Sent");
+      if (r.send_at) toast.success(`Scheduled for ${dateTime(r.send_at)}`);
+      else toast.success("Sent");
       client.invalidateQueries({ queryKey: ["mail"] });
       setOpen(false);
     },
@@ -115,7 +186,8 @@ function ComposeSheet({ initial, onClose }: { initial: Draft; onClose: () => voi
   });
 
   const save = useMutation({
-    mutationFn: async () => api.post<{ uid: number }>("/mail/drafts", await body()),
+    mutationFn: async () =>
+      api.post<{ uid: number }>("/mail/drafts", await body()),
     onSuccess: (r) => {
       draftUid.current = r.uid;
       client.invalidateQueries({ queryKey: ["mail"] });
@@ -137,10 +209,7 @@ function ComposeSheet({ initial, onClose }: { initial: Draft; onClose: () => voi
   const total = files.reduce((n, f) => n + f.size, 0);
 
   return (
-    <Sheet
-      open={open}
-      onOpenChange={close}
-    >
+    <Sheet open={open} onOpenChange={close}>
       <SheetContent
         className="gap-0 sm:max-w-2xl"
         onAnimationEnd={() => {
@@ -149,19 +218,27 @@ function ComposeSheet({ initial, onClose }: { initial: Draft; onClose: () => voi
         onKeyDown={(e) => {
           if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
             e.preventDefault();
-            send.mutate();
+            send.mutate(undefined);
           }
         }}
       >
         <div className="border-b px-5 py-4">
-          <SheetTitle>{initial.draftUid ? "Edit draft" : initial.inReplyTo ? "Reply" : "New message"}</SheetTitle>
-          <SheetDescription className="sr-only">Write and send a message.</SheetDescription>
+          <SheetTitle>
+            {initial.draftUid
+              ? "Edit draft"
+              : initial.inReplyTo
+                ? "Reply"
+                : "New message"}
+          </SheetTitle>
+          <SheetDescription className="sr-only">
+            Write and send a message.
+          </SheetDescription>
         </div>
         <form
           className="flex min-h-0 flex-1 flex-col"
           onSubmit={(e) => {
             e.preventDefault();
-            send.mutate();
+            send.mutate(undefined);
           }}
         >
           <div className="divide-y border-b">
@@ -192,7 +269,13 @@ function ComposeSheet({ initial, onClose }: { initial: Draft; onClose: () => voi
                 className="h-10 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
               />
               {!showCopies && (
-                <Button type="button" variant="ghost" size="sm" className="text-muted-foreground" onClick={() => setShowCopies(true)}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-muted-foreground"
+                  onClick={() => setShowCopies(true)}
+                >
                   Cc, Bcc
                 </Button>
               )}
@@ -241,16 +324,31 @@ function ComposeSheet({ initial, onClose }: { initial: Draft; onClose: () => voi
           />
           {(files.length > 0 || (initial.forwardFrom?.count ?? 0) > 0) && (
             <ul className="flex flex-wrap gap-2 border-t px-5 py-3">
-              {initial.forwardFrom && initial.forwardFrom.count > 0 && keepForwarded && (
-                <li className="flex items-center gap-1.5 rounded-md border bg-muted/50 py-1 pr-1 pl-2.5 text-xs">
-                  {initial.forwardFrom.count === 1 ? "1 attachment" : `${initial.forwardFrom.count} attachments`} from the original
-                  <Button type="button" variant="ghost" size="icon-sm" className="size-6" aria-label="Leave out the original attachments" onClick={() => setKeepForwarded(false)}>
-                    <XIcon />
-                  </Button>
-                </li>
-              )}
+              {initial.forwardFrom &&
+                initial.forwardFrom.count > 0 &&
+                keepForwarded && (
+                  <li className="flex items-center gap-1.5 rounded-md border bg-muted/50 py-1 pr-1 pl-2.5 text-xs">
+                    {initial.forwardFrom.count === 1
+                      ? "1 attachment"
+                      : `${initial.forwardFrom.count} attachments`}{" "}
+                    from the original
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="size-6"
+                      aria-label="Leave out the original attachments"
+                      onClick={() => setKeepForwarded(false)}
+                    >
+                      <XIcon />
+                    </Button>
+                  </li>
+                )}
               {files.map((f, i) => (
-                <li key={`${f.name}-${i}`} className="flex items-center gap-1.5 rounded-md border bg-muted/50 py-1 pr-1 pl-2.5 text-xs">
+                <li
+                  key={`${f.name}-${i}`}
+                  className="flex items-center gap-1.5 rounded-md border bg-muted/50 py-1 pr-1 pl-2.5 text-xs"
+                >
                   <span className="max-w-48 truncate">{f.name}</span>
                   <span className="text-muted-foreground">{bytes(f.size)}</span>
                   <Button
@@ -259,7 +357,9 @@ function ComposeSheet({ initial, onClose }: { initial: Draft; onClose: () => voi
                     size="icon-sm"
                     className="size-6"
                     aria-label={`Remove ${f.name}`}
-                    onClick={() => setFiles((all) => all.filter((_, j) => j !== i))}
+                    onClick={() =>
+                      setFiles((all) => all.filter((_, j) => j !== i))
+                    }
                   >
                     <XIcon />
                   </Button>
@@ -267,12 +367,98 @@ function ComposeSheet({ initial, onClose }: { initial: Draft; onClose: () => voi
               ))}
             </ul>
           )}
+          {picking && (
+            <div className="flex flex-wrap items-end gap-2 border-t bg-muted/40 px-5 py-3">
+              <div className="grid gap-1.5">
+                <Label htmlFor="send-at">Send on</Label>
+                <Input
+                  id="send-at"
+                  type="datetime-local"
+                  className="w-56"
+                  value={pickedAt}
+                  min={localInput(Math.floor(Date.now() / 1000))}
+                  onChange={(e) => setPickedAt(e.target.value)}
+                />
+              </div>
+              <Button
+                type="button"
+                disabled={send.isPending || !to.trim() || !pickedAt}
+                onClick={() => {
+                  const at = Math.floor(new Date(pickedAt).getTime() / 1000);
+                  if (!Number.isFinite(at) || at <= Date.now() / 1000) {
+                    toast.error("Pick a time in the future.");
+                    return;
+                  }
+                  send.mutate(at);
+                }}
+              >
+                <ClockIcon />
+                Schedule
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={() => setPicking(false)}
+              >
+                Cancel
+              </Button>
+            </div>
+          )}
           <div className="flex items-center gap-2 border-t px-5 py-3">
-            <Button type="submit" disabled={send.isPending || !to.trim()}>
-              <SendIcon />
-              {send.isPending ? "Sending" : "Send"}
-            </Button>
-            <Button type="button" variant="outline" disabled={save.isPending} onClick={() => save.mutate(undefined, { onSuccess: () => toast("Saved to Drafts") })}>
+            <div className="flex">
+              <Button
+                type="submit"
+                className="rounded-r-none"
+                disabled={send.isPending || !to.trim()}
+              >
+                <SendIcon />
+                {send.isPending ? "Sending" : "Send"}
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="icon"
+                    className="rounded-l-none border-l border-primary-foreground/20"
+                    aria-label="Send later"
+                    title="Send later"
+                    disabled={send.isPending || !to.trim()}
+                  >
+                    <ChevronDownIcon />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-60">
+                  <DropdownMenuLabel>Send later</DropdownMenuLabel>
+                  <DropdownMenuItem onSelect={() => send.mutate(morning(1))}>
+                    <span className="flex-1">Tomorrow morning</span>
+                    <span className="text-xs text-muted-foreground">
+                      {dateTime(morning(1))}
+                    </span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => send.mutate(nextMonday())}>
+                    <span className="flex-1">Monday morning</span>
+                    <span className="text-xs text-muted-foreground">
+                      {dateTime(nextMonday())}
+                    </span>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => setPicking(true)}>
+                    <ClockIcon />
+                    Pick a date and time
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={save.isPending}
+              onClick={() =>
+                save.mutate(undefined, {
+                  onSuccess: () => toast("Saved to Drafts"),
+                })
+              }
+            >
               Save draft
             </Button>
             <input
@@ -286,11 +472,24 @@ function ComposeSheet({ initial, onClose }: { initial: Draft; onClose: () => voi
                 e.target.value = "";
               }}
             />
-            <Button type="button" variant="ghost" size="icon" aria-label="Attach files" title="Attach files" onClick={() => fileInput.current?.click()}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Attach files"
+              title="Attach files"
+              onClick={() => fileInput.current?.click()}
+            >
               <PaperclipIcon />
             </Button>
-            {total > 0 && <span className="text-xs text-muted-foreground">{bytes(total)}</span>}
-            <span className="ml-auto hidden text-xs text-muted-foreground sm:inline">Ctrl+Enter sends</span>
+            {total > 0 && (
+              <span className="text-xs text-muted-foreground">
+                {bytes(total)}
+              </span>
+            )}
+            <span className="ml-auto hidden text-xs text-muted-foreground sm:inline">
+              Ctrl+Enter sends
+            </span>
           </div>
         </form>
       </SheetContent>
@@ -298,10 +497,21 @@ function ComposeSheet({ initial, onClose }: { initial: Draft; onClose: () => voi
   );
 }
 
-function Row({ label, htmlFor, children }: { label: string; htmlFor: string; children: React.ReactNode }) {
+function Row({
+  label,
+  htmlFor,
+  children,
+}: {
+  label: string;
+  htmlFor: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="flex items-center gap-3 px-5">
-      <Label htmlFor={htmlFor} className="w-14 shrink-0 font-normal text-muted-foreground">
+      <Label
+        htmlFor={htmlFor}
+        className="w-14 shrink-0 font-normal text-muted-foreground"
+      >
         {label}
       </Label>
       {children}

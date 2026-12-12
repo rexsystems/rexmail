@@ -69,6 +69,8 @@ const MIGRATIONS: &[&str] = &[
     crate::addressing::MIGRATION,
     // 13: automatic replies per address and saved reply texts.
     crate::autoreply::MIGRATION,
+    // 14: mail held to send later.
+    crate::scheduled::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
