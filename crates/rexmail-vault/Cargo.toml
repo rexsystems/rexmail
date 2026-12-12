@@ -1,0 +1,21 @@
+[package]
+name = "rexmail-vault"
+description = "Secrets at rest for rexmail: a local key and sealed values"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aws-lc-rs = "1.20.0"
+base64 = "0.23.1"
+thiserror = "2.0.21"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
