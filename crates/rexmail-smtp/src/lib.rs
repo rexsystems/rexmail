@@ -62,6 +62,9 @@ pub struct SmtpContext {
     pub max_connections: usize,
     /// Hands accepted mail to mailboxes and the queue.
     pub delivery: Arc<Delivery>,
+    /// Checks mail from other servers (SPF, DKIM, DMARC). `None` skips
+    /// the checks.
+    pub filter: Option<Arc<rexmail_filter::Filter>>,
 }
 
 const MAX_COMMAND_LINE: usize = 4096;
@@ -637,6 +640,36 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
         session,
     );
     let account = s.auth.as_ref().map(|(id, _)| *id);
+    // Mail from other servers: check who sent it before taking it.
+    let body = match (&ctx.filter, account) {
+        (Some(filter), None) => {
+            let body = filter.strip_forged(&body);
+            let verdict = filter
+                .check(
+                    s.peer.ip(),
+                    s.helo.as_deref().unwrap_or(""),
+                    &mail_from,
+                    &body,
+                )
+                .await;
+            match verdict.action {
+                rexmail_filter::Action::Reject {
+                    code,
+                    enhanced,
+                    text,
+                } => {
+                    info!(session, from = %mail_from, "refused: {text}");
+                    return send(conn, &format!("{code} {enhanced} {text}")).await;
+                }
+                rexmail_filter::Action::Accept { headers } => {
+                    let mut out = headers.into_bytes();
+                    out.extend_from_slice(&body);
+                    out
+                }
+            }
+        }
+        _ => body,
+    };
     let delivery = ctx.delivery.clone();
     let res = ctx
         .store

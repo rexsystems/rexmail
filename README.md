@@ -32,7 +32,7 @@ options. rexmail aims for:
 | Storage | ✅ SQLite metadata + deduplicated, zstd-compressed message files |
 | Setup wizard | ✅ `rexmail setup`: checks the server (ports, outgoing port 25, clock, reverse DNS, spam blocklists), writes the config, makes the first account and DKIM keys, sets the DNS records through the Cloudflare API (shows every change first, merges SPF, never replaces a record pointing elsewhere without asking) or lists them for other providers, gets a Let's Encrypt certificate once you agree to its terms |
 | Certificates | ✅ ACME with TLS-ALPN-01 on port 443 (no web server needed), renewed in the background a third of the way before expiry and swapped in without a restart |
-| SPF / DKIM / DMARC | ✅ DKIM signing (RSA-2048 and Ed25519 per domain), DNS records shown by `domain add` / `domain dns`; 🚧 checks on incoming mail |
+| SPF / DKIM / DMARC | ✅ DKIM signing (RSA-2048 and Ed25519 per domain), DNS records shown by `domain add` / `domain dns`; ✅ SPF, DKIM, DMARC, ARC and reverse DNS checked on incoming mail, results in an `Authentication-Results` header (forged ones with our name removed), mail refused when the sender's domain publishes DMARC `p=reject` (switch: `[filter] honor_dmarc_reject`) |
 | Web panel (443) | ✅ HTTPS on the same certificate: overview, domains with live DNS status, accounts, aliases, activity log; sign-in with password plus authenticator app or passkey, or a passkey alone; built with React and shadcn/ui and embedded in the binary |
 | App passwords | ✅ One per mail app, limited to IMAP, SMTP, JMAP or calendars; required for mail apps once two-step sign-in is on |
 | Webmail | ✅ In the same panel: folders, search, read with safe HTML and blocked tracking pictures, attachments, write, reply, reply all, forward with attachments, drafts, move, archive, junk, delete, flags, keyboard shortcuts, phone layout |
@@ -98,7 +98,8 @@ The image runs as a non-root user; to bind ports below 1024 give it
 | `rexmail-tls` | rustls setup and STARTTLS-capable streams |
 | `rexmail-smtp` | The SMTP server |
 | `rexmail-queue` | Outbound delivery to other servers |
-| `rexmail-mailauth` | DKIM keys and signing; SPF/DKIM/DMARC checks next |
+| `rexmail-mailauth` | DKIM keys and signing |
+| `rexmail-filter` | Checks on incoming mail: SPF, DKIM, DMARC, ARC, reverse DNS; spam scoring next |
 | `rexmail-imap` | The IMAP server |
 | `rexmail-delivery` | One path for new mail from SMTP and webmail: From checks, DKIM signing, local delivery and queueing |
 | `rexmail-web` | The web panel and webmail: HTTPS server, API and sessions |

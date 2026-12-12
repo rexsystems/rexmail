@@ -33,6 +33,7 @@ async fn remote_server(store: Store) -> SocketAddr {
             store.clone(),
             "mx.remote.example",
         )),
+        filter: None,
     });
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -150,6 +151,7 @@ async fn relay_server(store: Store) -> (SocketAddr, tokio_rustls::TlsConnector) 
         timeout: Duration::from_secs(10),
         max_connections: 10,
         delivery: Arc::new(rexmail_delivery::Delivery::new(store.clone(), "localhost")),
+        filter: None,
     });
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();

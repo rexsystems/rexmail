@@ -2863,6 +2863,7 @@ dependencies = [
  "rexmail-auth",
  "rexmail-config",
  "rexmail-delivery",
+ "rexmail-filter",
  "rexmail-imap",
  "rexmail-mailauth",
  "rexmail-queue",
@@ -2933,6 +2934,20 @@ dependencies = [
  "rexmail-store",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rexmail-filter"
+version = "0.1.0"
+dependencies = [
+ "hickory-resolver",
+ "mail-auth",
+ "mail-parser",
+ "rexmail-mailauth",
+ "rexmail-store",
+ "tempfile",
  "tokio",
  "tracing",
 ]
@@ -3018,6 +3033,7 @@ dependencies = [
  "base64 0.23.1",
  "rexmail-auth",
  "rexmail-delivery",
+ "rexmail-filter",
  "rexmail-mailauth",
  "rexmail-store",
  "rexmail-tls",

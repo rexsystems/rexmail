@@ -31,6 +31,8 @@ pub struct Config {
     pub limits: LimitsConfig,
     #[serde(default)]
     pub web: WebConfig,
+    #[serde(default)]
+    pub filter: FilterConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +100,33 @@ pub struct TlsConfig {
     /// Where to answer the TLS-ALPN-01 challenge (port 443 by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acme_challenge: Option<SocketAddr>,
+}
+
+/// Checks on mail from other servers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilterConfig {
+    /// Check SPF, DKIM, DMARC and ARC and record the results in an
+    /// `Authentication-Results` header.
+    #[serde(default = "yes")]
+    pub check_senders: bool,
+    /// Refuse mail that fails DMARC when the sender's domain publishes
+    /// `p=reject`.
+    #[serde(default = "yes")]
+    pub honor_dmarc_reject: bool,
+}
+
+impl Default for FilterConfig {
+    fn default() -> Self {
+        Self {
+            check_senders: true,
+            honor_dmarc_reject: true,
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The web panel.

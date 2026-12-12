@@ -344,6 +344,16 @@ async fn serve(config: Config) -> Result<()> {
         &config.server.hostname,
     ));
     let queue_wake = delivery.queue_wake.clone();
+    let filter = if config.filter.check_senders {
+        let f = rexmail_filter::Filter::with_system_dns(rexmail_filter::FilterConfig {
+            hostname: config.server.hostname.clone(),
+            honor_dmarc_reject: config.filter.honor_dmarc_reject,
+        })?;
+        Some(Arc::new(f))
+    } else {
+        warn!("sender checks (SPF, DKIM, DMARC) are switched off");
+        None
+    };
     let smtp = Arc::new(rexmail_smtp::SmtpContext {
         store: store.clone(),
         auth: auth.clone(),
@@ -354,6 +364,7 @@ async fn serve(config: Config) -> Result<()> {
         timeout: Duration::from_secs(limits.smtp_timeout_seconds),
         max_connections: 1000,
         delivery: delivery.clone(),
+        filter,
     });
 
     let mut tasks = tokio::task::JoinSet::new();

@@ -23,7 +23,7 @@ reach. Status: ✅ done, 🚧 planned.
 | Stolen database file | Password hashes are Argon2id ✅; authenticator app secrets are stored unencrypted, like most servers do, so the data directory must stay private 🚧 encryption at rest |
 | Our server used to reach internal services | Outbound delivery refuses loopback, private and link-local addresses from DNS ✅ |
 | Compromised account used for spam | Sending rate limits and alerts 🚧 |
-| Forged mail in our name | Outgoing mail is DKIM-signed with the From domain ✅; suggested SPF `-all` and DMARC records ✅ (DMARC starts at `p=none` with reports to the admin, to raise to `quarantine` once the reports are clean); checking SPF/DKIM/DMARC on incoming mail 🚧 |
+| Forged mail in our name | Outgoing mail is DKIM-signed with the From domain ✅; suggested SPF `-all` and DMARC records ✅ (DMARC starts at `p=none` with reports to the admin, to raise to `quarantine` once the reports are clean); checking SPF/DKIM/DMARC on incoming mail ✅ |
 | Theft of DKIM private keys | Keys live only in the data directory's database, never in logs or debug output ✅; data directory permissions and key rotation command 🚧 |
 | Leak of the DNS API token used by setup | The wizard asks for a token limited to one zone's DNS, reads it without echo (or from an environment variable), keeps it only in memory, and never prints it, even in errors ✅ |
 | Setup breaking a domain's existing mail or web | Every DNS change is shown before it is made; SPF is merged, never doubled; an existing DMARC policy is kept; records pointing elsewhere (MX, A, CNAME, another DKIM key) are replaced only on a separate yes or `--replace-existing` ✅ |
@@ -45,5 +45,7 @@ reach. Status: ✅ done, 🚧 planned.
 | Spoofed sender through the send API | Only the key owner's own addresses and aliases, checked on the From header as for the webmail ✅ |
 | Relay login sniffed or relay impersonated | STARTTLS required (or TLS on 465) with the public roots checked before AUTH ✅; relay passwords are stored as given, because the server must present them 🚧 |
 | Disk filled through uploads | 25 MB per upload, 200 MB waiting per account, unused uploads removed after a day ✅ |
+| Spoofed sender domains on incoming mail | SPF, DKIM, DMARC and ARC checked; DMARC `p=reject` honored ✅ |
+| Forged `Authentication-Results` headers | headers naming this server removed before ours is added ✅ |
 | Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
 | Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |

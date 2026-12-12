@@ -11,6 +11,7 @@ publish.workspace = true
 base64 = "0.23.1"
 rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
 rexmail-delivery = { version = "0.1.0", path = "../rexmail-delivery" }
+rexmail-filter = { version = "0.1.0", path = "../rexmail-filter" }
 rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
 rexmail-tls = { version = "0.1.0", path = "../rexmail-tls" }
 thiserror = "2.0.21"

@@ -15,6 +15,10 @@ struct Env {
 }
 
 fn env() -> Env {
+    env_with(None)
+}
+
+fn env_with(filter: Option<Arc<rexmail_filter::Filter>>) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     store.add_domain("example.com").unwrap();
@@ -46,6 +50,7 @@ fn env() -> Env {
             store.clone(),
             "mail.example.com",
         )),
+        filter,
     });
     Env {
         _dir: dir,
@@ -164,6 +169,64 @@ async fn inbound_delivers_to_local_users_only() {
         .unwrap();
     let bob_inbox = e.store.mailbox(bob.id, "INBOX").unwrap().unwrap();
     assert_eq!(e.store.messages(bob_inbox.id).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn inbound_checks_senders() {
+    let dns = rexmail_filter::testdns::FakeDns::start().await.unwrap();
+    dns.records
+        .txt("example.org", "v=spf1 ip4:192.0.2.1 -all")
+        .txt("_dmarc.example.org", "v=DMARC1; p=reject");
+    let filter = rexmail_filter::Filter::new(
+        dns.authenticator(),
+        rexmail_filter::FilterConfig {
+            hostname: "mail.example.com".into(),
+            honor_dmarc_reject: true,
+        },
+    );
+    let e = env_with(Some(Arc::new(filter)));
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO sender.example.org").await;
+
+    // Someone pretending to be example.org, which asks for refusal.
+    c.cmd("MAIL FROM:<boss@example.org>").await;
+    c.cmd("RCPT TO:<alice@example.com>").await;
+    c.cmd("DATA").await;
+    let r = c
+        .cmd("From: boss@example.org\r\nSubject: pay now\r\n\r\nPay.\r\n.")
+        .await;
+    assert!(r.starts_with("550 5.7.1"), "{r}");
+
+    // A domain with no records gets in, with the results and without the
+    // results header the sender made up.
+    c.cmd("MAIL FROM:<friend@example.net>").await;
+    c.cmd("RCPT TO:<alice@example.com>").await;
+    c.cmd("DATA").await;
+    let r = c
+        .cmd(
+            "Authentication-Results: mail.example.com; dmarc=pass\r\n\
+             From: friend@example.net\r\nSubject: hi\r\n\r\nHi.\r\n.",
+        )
+        .await;
+    assert!(r.starts_with("250"), "{r}");
+    c.cmd("QUIT").await;
+
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    let inbox = e.store.mailbox(alice.id, "INBOX").unwrap().unwrap();
+    let msgs = e.store.messages(inbox.id).unwrap();
+    assert_eq!(msgs.len(), 1);
+    let raw = String::from_utf8(e.store.read_blob(&msgs[0].blob).unwrap()).unwrap();
+    assert_eq!(raw.matches("Authentication-Results:").count(), 1, "{raw}");
+    assert!(raw.contains("spf=none"), "{raw}");
+    assert!(!raw.contains("dmarc=pass"), "{raw}");
 }
 
 #[tokio::test]
