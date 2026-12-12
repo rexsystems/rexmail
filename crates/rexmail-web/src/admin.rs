@@ -189,6 +189,7 @@ pub async fn domain_dns(
         dmarc_reports: None,
         ipv4: None,
         ipv6: None,
+        services: &ctx.services,
     });
     let live = match rexmail_setup::checks::resolver() {
         Ok(r) => rexmail_setup::checks::live_records(&r, &wanted).await,
@@ -209,6 +210,7 @@ pub async fn domain_dns(
                     "content": c.new.content,
                     "priority": c.new.priority,
                     "status": status,
+                    "optional": c.new.is_discovery(),
                     "why": c.why,
                     "now": c.old.iter().map(|r| r.content.clone()).collect::<Vec<_>>(),
                 })
@@ -223,6 +225,7 @@ pub async fn domain_dns(
                     "content": r.content,
                     "priority": r.priority,
                     "status": "unknown",
+                    "optional": r.is_discovery(),
                     "why": "",
                     "now": [],
                 })

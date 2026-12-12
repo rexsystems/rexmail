@@ -7,6 +7,7 @@ use crate::records::Record;
 use anyhow::{Context, Result, bail};
 use console::style;
 use dialoguer::{Confirm, Input, Password, theme::ColorfulTheme};
+use rexmail_autoconfig::Services;
 use rexmail_config::Config;
 use rexmail_store::{Store, StoreError};
 use std::io::IsTerminal;
@@ -328,6 +329,7 @@ pub async fn run(args: SetupArgs, config_path: &Path) -> Result<()> {
         dmarc_reports: Some(&admin),
         ipv4: outside.ipv4,
         ipv6: outside.ipv6,
+        services: &Services::from_config(&config),
     });
     let mode = match args.dns {
         DnsMode::Auto => {
@@ -380,6 +382,10 @@ pub async fn run(args: SetupArgs, config_path: &Path) -> Result<()> {
     println!(
         "   In a mail app use {hostname}, IMAP port 993 and SMTP port 465, both with SSL/TLS."
     );
+    println!(
+        "   Most apps find these on their own from your address, once the DNS records are live."
+    );
+    println!("   For an iPhone, iPad or Mac there is a ready-made profile in the web panel.");
     if !cert_ready && config.tls.cert.is_none() {
         println!(
             "   Until there is a real certificate, mail apps will warn about the\n   \

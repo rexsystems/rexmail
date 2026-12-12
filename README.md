@@ -14,8 +14,8 @@ Existing all-in-one mail servers are either many containers glued together
 options. rexmail aims for:
 
 - **5-minute setup:** one command, a few questions; server checks, DKIM, DNS
-  records and Let's Encrypt certificates done for you (client
-  autoconfiguration next).
+  records and Let's Encrypt certificates done for you, and mail apps that
+  find their settings from the address alone.
 - **Secure by default:** TLS 1.2+ only, no login without TLS, Argon2id
   passwords, per-IP brute-force blocking, no `unsafe` code in the project.
 - **Small and fast:** a single async Rust process; target is a 1 GB VPS.
@@ -33,6 +33,7 @@ options. rexmail aims for:
 | Setup wizard | ✅ `rexmail setup`: checks the server (ports, outgoing port 25, clock, reverse DNS, spam blocklists), writes the config, makes the first account and DKIM keys, sets the DNS records through the Cloudflare API (shows every change first, merges SPF, never replaces a record pointing elsewhere without asking) or lists them for other providers, gets a Let's Encrypt certificate once you agree to its terms |
 | Certificates | ✅ ACME with TLS-ALPN-01 on port 443 (no web server needed), renewed in the background a third of the way before expiry and swapped in without a restart |
 | SPF / DKIM / DMARC | ✅ DKIM signing (RSA-2048 and Ed25519 per domain), DNS records shown by `domain add` / `domain dns`; ✅ SPF, DKIM, DMARC, ARC and reverse DNS checked on incoming mail, results in an `Authentication-Results` header (forged ones with our name removed), mail refused when the sender's domain publishes DMARC `p=reject` (switch: `[filter] honor_dmarc_reject`) |
+| Mail app setup | ✅ Thunderbird autoconfig, Outlook autodiscover and an Apple profile for iPhone, iPad and Mac (mail, calendars, contacts; from the panel, never with the password in it); SRV records for IMAP, sending, ManageSieve, JMAP, CalDAV, CardDAV and autodiscover set by the wizard and checked in the panel |
 | Web panel (443) | ✅ HTTPS on the same certificate: overview, domains with live DNS status, accounts, aliases, activity log; sign-in with password plus authenticator app or passkey, or a passkey alone; built with React and shadcn/ui and embedded in the binary |
 | App passwords | ✅ One per mail app, limited to IMAP, SMTP, JMAP or calendars; required for mail apps once two-step sign-in is on |
 | Webmail | ✅ In the same panel: folders, search, read with safe HTML and blocked tracking pictures, attachments, write, reply, reply all, forward with attachments, drafts, send later at a chosen time (with a list to send now, edit or cancel), folders shared with other people (read only, read and mark, or read and organize), move, archive, junk, delete, flags, keyboard shortcuts, phone layout |
@@ -87,13 +88,27 @@ generated, which is only good for testing.
 ### Docker
 
 ```sh
-docker build -t rexmail .
-docker run -it --network host -v rexmail:/data rexmail setup
-docker run -d --network host -v rexmail:/data rexmail serve
+cp docker-compose.example.yml docker-compose.yml
+docker compose build
+docker compose run --rm --service-ports rexmail setup   # asks for the domain, does the rest
+docker compose up -d
 ```
 
-The image runs as a non-root user; to bind ports below 1024 give it
-`--cap-add NET_BIND_SERVICE` or set `net.ipv4.ip_unprivileged_port_start`.
+The image holds one static binary and root certificates: no shell, no
+package manager. It runs as user 65532 with a read-only root, without any
+capabilities, and checks its own health with `rexmail healthcheck`.
+
+| Volume | What's in it |
+| --- | --- |
+| `/data` | Config (`rexmail.toml`), database, mail and automatic certificates; back this up |
+| `/certs` | Your own certificate, if you don't use automatic ones; set `cert` and `key` under `[tls]` to files in it |
+
+Other commands run in the same container, for example
+`docker compose exec rexmail /usr/local/bin/rexmail user list`.
+
+With `--network host` the container uses the machine's own ports, so a user
+other than root may only open the ones below 1024 after
+`sysctl net.ipv4.ip_unprivileged_port_start=25` on the machine.
 
 ## Monitoring
 
@@ -120,9 +135,10 @@ reach.
 
 | Crate | What it does |
 | --- | --- |
-| `rexmail` | The binary: `setup`, `serve`, `domain`, `user`, `alias` commands |
+| `rexmail` | The binary: `setup`, `serve`, `healthcheck`, `domain`, `user`, `alias` commands |
 | `rexmail-setup` | The setup wizard: server checks, DNS plan, Cloudflare API |
 | `rexmail-acme` | Automatic certificates: ACME account, TLS-ALPN-01 answer, renewal |
+| `rexmail-autoconfig` | Settings for mail apps: Thunderbird, Outlook and Apple formats, made from the ports the server listens on |
 | `rexmail-config` | The TOML config with safe defaults |
 | `rexmail-store` | Accounts, mailboxes, messages, queue (SQLite + blob files) |
 | `rexmail-auth` | Argon2id, SASL decoding, login rate limiting |

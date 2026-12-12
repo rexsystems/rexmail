@@ -2,3 +2,5 @@ target
 web/admin/node_modules
 web/admin/dist
 .git
+docker-compose*.yml
+certs

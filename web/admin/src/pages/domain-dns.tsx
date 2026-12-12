@@ -34,7 +34,8 @@ function Field({ label, value, mono, copy }: { label: string; value: string; mon
 }
 
 function RecordRow({ record, domain }: { record: DnsRecord; domain: string }) {
-  const look = statusLook[record.status];
+  const look =
+    record.optional && record.status === "missing" ? ({ label: "Recommended", variant: "secondary" } as const) : statusLook[record.status];
   const host = record.name === domain ? "@" : record.name.endsWith(`.${domain}`) ? record.name.slice(0, -domain.length - 1) : record.name;
   return (
     <li className="grid gap-4 px-5 py-4 md:grid-cols-[4.5rem_minmax(0,14rem)_minmax(0,1fr)_6.5rem] md:items-start">
@@ -66,8 +67,10 @@ export function DomainDnsPage() {
     queryKey: ["dns", name],
     queryFn: () => api.get<DomainDns>(`/domains/${encodeURIComponent(name)}/dns`),
   });
-  const counts = data?.records.reduce<Record<string, number>>((acc, r) => ({ ...acc, [r.status]: (acc[r.status] ?? 0) + 1 }), {});
-  const todo = (counts?.missing ?? 0) + (counts?.different ?? 0);
+  const open = data?.records.filter((r) => r.status === "missing" || r.status === "different") ?? [];
+  const required = data?.records.filter((r) => !r.optional).length ?? 0;
+  const todo = open.filter((r) => !r.optional).length;
+  const extra = open.length - todo;
 
   return (
     <>
@@ -83,8 +86,8 @@ export function DomainDnsPage() {
             : !data.checked
               ? "DNS couldn't be checked from the server just now. These are the records the domain needs."
               : todo === 0
-                ? "Every record is in place. Mail for this domain will be delivered and signed."
-                : `${todo} of ${data.records.length} records need a change at your DNS provider. Copy each value as shown.`
+                ? `Every record mail needs is in place, so it will be delivered and signed.${extra ? ` ${extra} more would let mail apps find their settings on their own.` : ""}`
+                : `${todo} of the ${required} records mail needs have to change at your DNS provider. Copy each value as shown.`
         }
       >
         <Button variant="outline" onClick={() => refetch()} disabled={isFetching}>

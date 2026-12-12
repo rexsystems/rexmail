@@ -7,11 +7,12 @@ use std::fmt;
 pub struct Record {
     /// The provider's id for an existing record.
     pub id: Option<String>,
-    /// `A`, `AAAA`, `CNAME`, `MX` or `TXT`.
+    /// `A`, `AAAA`, `CNAME`, `MX`, `SRV` or `TXT`.
     pub kind: String,
     /// Full name without the trailing dot, in lower case.
     pub name: String,
-    /// For TXT records: the text with quotes and splits removed.
+    /// For TXT records: the text with quotes and splits removed. For SRV
+    /// records: weight, port and target.
     pub content: String,
     pub priority: Option<u16>,
     /// Cloudflare only: whether traffic goes through its proxy. Mail
@@ -33,6 +34,31 @@ impl Record {
             priority: None,
             proxied: None,
         }
+    }
+
+    /// An SRV record: where a service of the domain runs. A target of `.`
+    /// says the domain doesn't offer the service.
+    pub fn srv(name: &str, priority: u16, weight: u16, port: u16, target: &str) -> Self {
+        let target = match normalize_name(target) {
+            t if t.is_empty() => ".".to_owned(),
+            t => t,
+        };
+        let mut rec = Record::new("SRV", name, "").with_priority(priority);
+        rec.content = format!("{weight} {port} {target}");
+        rec
+    }
+
+    /// The port and target of an SRV record.
+    pub fn srv_target(&self) -> Option<(u16, &str)> {
+        let mut parts = self.content.split(' ').skip(1);
+        let port = parts.next()?.parse().ok()?;
+        (self.kind == "SRV").then_some((port, parts.next()?))
+    }
+
+    /// Records that only help mail apps find their settings. Mail works
+    /// without them.
+    pub fn is_discovery(&self) -> bool {
+        matches!(self.kind.as_str(), "SRV" | "CNAME")
     }
 
     pub fn with_priority(mut self, priority: u16) -> Self {
@@ -213,6 +239,18 @@ mod tests {
         assert!(!Record::new("TXT", "x.org", "v=spf10").is_spf());
         assert!(Record::new("TXT", "_dmarc.x.org", "v=DMARC1;p=none").is_dmarc());
         assert!(Record::new("TXT", "_dmarc.x.org", "V=dmarc1; p=none").is_dmarc());
+    }
+
+    #[test]
+    fn srv_records() {
+        let r = Record::srv("_IMAPS._tcp.x.org.", 0, 1, 993, "Mail.x.org.");
+        assert_eq!(r.name, "_imaps._tcp.x.org");
+        assert_eq!(r.content, "1 993 mail.x.org");
+        assert_eq!(r.srv_target(), Some((993, "mail.x.org")));
+        assert_eq!(r.to_string(), "SRV   _imaps._tcp.x.org  0 1 993 mail.x.org");
+        let none = Record::srv("_pop3._tcp.x.org", 0, 0, 0, ".");
+        assert_eq!(none.srv_target(), Some((0, ".")));
+        assert_eq!(Record::new("MX", "x.org", "a 1 b").srv_target(), None);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! The `rexmail` command: runs the server and manages domains and accounts.
 
+mod health;
+
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use rexmail_config::Config;
@@ -7,6 +9,10 @@ use rexmail_store::Store;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 use tracing::{error, info, warn};
+
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[derive(Parser)]
 #[command(
@@ -37,6 +43,9 @@ enum Command {
     Serve,
     /// Check that the config file is valid.
     CheckConfig,
+    /// Check that the server running on this machine answers on every
+    /// port. Docker's health check runs this.
+    Healthcheck,
     /// Manage the domains this server receives mail for.
     #[command(subcommand)]
     Domain(DomainCmd),
@@ -137,6 +146,7 @@ async fn run(cli: Cli) -> Result<()> {
             println!("{} is valid", cli.config.display());
             Ok(())
         }
+        Command::Healthcheck => health::check(&config).await,
         Command::Setup(_) => unreachable!("handled above"),
         Command::Serve => serve(config, cli.config.clone()).await,
         Command::Domain(cmd) => {
@@ -303,6 +313,17 @@ fn print_dns(store: &Store, config: &Config, domain: &str) -> Result<()> {
         };
         println!("  {:<4} {}", r.kind, r.name);
         println!("       {value}");
+    }
+    println!();
+    println!("So mail apps find their settings on their own, also publish:");
+    println!();
+    let services = rexmail_autoconfig::Services::from_config(config);
+    for r in rexmail_setup::plan::discovery_records(&domain.to_lowercase(), &services) {
+        println!("  {:<5} {}", r.kind, r.name);
+        match r.priority {
+            Some(p) => println!("        {p} {}", r.content),
+            None => println!("        {}", r.content),
+        }
     }
     println!();
     println!(
@@ -505,6 +526,7 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         web.delivery = delivery.clone();
         web.max_message_size = limits.max_message_size;
         web.listeners = listener_list(&config);
+        web.services = rexmail_autoconfig::Services::from_config(&config);
         let dav = rexmail_dav::Dav::open(
             &config.server.data_dir,
             store.clone(),
@@ -589,11 +611,27 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
             }
             bail!("a listener stopped");
         }
-        _ = tokio::signal::ctrl_c() => {
+        _ = stop_asked() => {
             info!("shutting down");
             Ok(())
         }
     }
+}
+
+/// Waits for Ctrl+C, or for the SIGTERM that systemd and Docker send.
+async fn stop_asked() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// The listeners that are on, for the panel's overview.

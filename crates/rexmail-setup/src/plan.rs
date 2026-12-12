@@ -7,6 +7,7 @@
 //! elsewhere is marked so the owner confirms it first.
 
 use crate::records::{Record, merge_spf};
+use rexmail_autoconfig::Services;
 use rexmail_store::DkimKeyRecord;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -76,6 +77,8 @@ pub struct Wanted<'a> {
     pub dmarc_reports: Option<&'a str>,
     pub ipv4: Option<Ipv4Addr>,
     pub ipv6: Option<Ipv6Addr>,
+    /// What mail apps can connect to.
+    pub services: &'a Services,
 }
 
 /// The records the domain needs, in the order they are shown.
@@ -98,6 +101,45 @@ pub fn wanted_records(w: &Wanted<'_>) -> Vec<Record> {
             rec.content = format!("{}; rua=mailto:{addr}", rec.content);
         }
         out.push(rec);
+    }
+    out.extend(discovery_records(w.domain, w.services));
+    out
+}
+
+/// The records mail apps find their settings with, from the address alone:
+/// SRV records for mail (RFC 6186, RFC 8314), filter scripts (RFC 5804),
+/// JMAP (RFC 8620), calendars and contacts (RFC 6764) and Outlook, and the
+/// `autoconfig` name Thunderbird asks.
+///
+/// There is deliberately no `autodiscover` name: Outlook would try it over
+/// HTTPS before the SRV record and warn that the certificate is for another
+/// name.
+pub fn discovery_records(domain: &str, s: &Services) -> Vec<Record> {
+    let mut out = Vec::new();
+    let mut srv = |service: &str, port: u16, target: &str| {
+        let name = format!("_{service}._tcp.{domain}");
+        out.push(Record::srv(&name, 0, 1, port, target));
+    };
+    for (service, port) in [
+        ("imaps", s.imaps),
+        ("imap", s.imap),
+        ("submissions", s.submissions),
+        ("submission", s.submission),
+        ("sieve", s.managesieve),
+    ] {
+        if let Some(port) = port {
+            srv(service, port, &s.hostname);
+        }
+    }
+    if let Some(web) = &s.web {
+        for service in ["jmap", "caldavs", "carddavs", "autodiscover"] {
+            srv(service, web.port, &web.host);
+        }
+        out.push(Record::new(
+            "CNAME",
+            &format!("autoconfig.{domain}"),
+            &web.host,
+        ));
     }
     out
 }
@@ -266,13 +308,56 @@ fn plan_one(want: &Record, existing: &[Record]) -> Change {
                 }
             }
         }
+        "SRV" => {
+            let srv = of_kind("SRV");
+            if srv.iter().any(|r| r.srv_target() == want.srv_target()) {
+                // The priority and weight are the owner's to choose.
+                Change::keep(want.clone(), "already points here")
+            } else if srv.is_empty() {
+                Change::create(want.clone(), srv_purpose(&want.name))
+            } else {
+                let now: Vec<_> = srv.iter().map(|r| r.content.as_str()).collect();
+                let why = format!("{} names another server now: {}", want.name, now.join(", "));
+                Change::update(want.clone(), srv, why, true)
+            }
+        }
+        "CNAME" => {
+            // An alias can't sit next to any other record of its name.
+            let here: Vec<Record> = here.into_iter().cloned().collect();
+            if here.iter().any(|r| r.same_value(want)) {
+                Change::keep(want.clone(), "already points here")
+            } else if here.is_empty() {
+                Change::create(want.clone(), "lets Thunderbird find the server's settings")
+            } else {
+                let why = format!("{} is used for something else now", want.name);
+                Change::update(want.clone(), here, why, true)
+            }
+        }
         _ => Change::create(want.clone(), ""),
+    }
+}
+
+/// What a missing SRV record is for, in a few words.
+fn srv_purpose(name: &str) -> &'static str {
+    match name.split('.').next().unwrap_or("") {
+        "_imaps" | "_imap" => "lets mail apps find where to read mail",
+        "_submissions" | "_submission" => "lets mail apps find where to send mail",
+        "_sieve" => "lets mail apps find where to edit filter scripts",
+        "_jmap" => "lets JMAP apps find the server",
+        "_caldavs" => "lets calendar apps find the server",
+        "_carddavs" => "lets contacts apps find the server",
+        "_autodiscover" => "lets Outlook find the server's settings",
+        _ => "",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn services() -> Services {
+        Services::standard("mail.x.org", "https://mail.x.org")
+    }
 
     fn mx(name: &str, host: &str, p: u16) -> Record {
         Record::new("MX", name, host).with_priority(p)
@@ -393,10 +478,75 @@ mod tests {
             dmarc_reports: Some("admin@x.org"),
             ipv4: Some(Ipv4Addr::new(203, 0, 113, 5)),
             ipv6: Some("2001:db8::5".parse().unwrap()),
+            services: &services(),
         });
-        let kinds: Vec<_> = recs.iter().map(|r| r.kind.as_str()).collect();
+        let kinds: Vec<_> = recs
+            .iter()
+            .filter(|r| !r.is_discovery())
+            .map(|r| r.kind.as_str())
+            .collect();
         assert_eq!(kinds, ["A", "AAAA", "MX", "TXT", "TXT", "TXT"]);
         let dmarc = recs.iter().find(|r| r.is_dmarc()).unwrap();
         assert!(dmarc.content.ends_with("rua=mailto:admin@x.org"));
+    }
+
+    #[test]
+    fn discovery_records_follow_the_services() {
+        let lines = |s: &Services| -> Vec<String> {
+            discovery_records("x.org", s)
+                .iter()
+                .map(|r| format!("{} {} {}", r.kind, r.name, r.content))
+                .collect()
+        };
+        assert_eq!(
+            lines(&services()),
+            [
+                "SRV _imaps._tcp.x.org 1 993 mail.x.org",
+                "SRV _imap._tcp.x.org 1 143 mail.x.org",
+                "SRV _submissions._tcp.x.org 1 465 mail.x.org",
+                "SRV _submission._tcp.x.org 1 587 mail.x.org",
+                "SRV _sieve._tcp.x.org 1 4190 mail.x.org",
+                "SRV _jmap._tcp.x.org 1 443 mail.x.org",
+                "SRV _caldavs._tcp.x.org 1 443 mail.x.org",
+                "SRV _carddavs._tcp.x.org 1 443 mail.x.org",
+                "SRV _autodiscover._tcp.x.org 1 443 mail.x.org",
+                "CNAME autoconfig.x.org mail.x.org",
+            ]
+        );
+        let mut few = Services::standard("mail.x.org", "https://panel.x.org:8443");
+        (few.imap, few.submission, few.managesieve) = (None, None, None);
+        assert!(lines(&few).contains(&"SRV _jmap._tcp.x.org 1 8443 panel.x.org".to_owned()));
+        few.web = None;
+        assert_eq!(lines(&few).len(), 2);
+    }
+
+    #[test]
+    fn srv_elsewhere_needs_a_yes_and_tuning_is_kept() {
+        let want = Record::srv("_autodiscover._tcp.x.org", 0, 1, 443, "mail.x.org");
+        let c = plan_one(&want, &[]);
+        assert_eq!((c.kind, c.needs_confirmation), (ChangeKind::Create, false));
+        assert!(c.why.contains("Outlook"));
+
+        let tuned = Record::srv("_autodiscover._tcp.x.org", 10, 50, 443, "MAIL.x.org.");
+        assert_eq!(plan_one(&want, &[tuned]).kind, ChangeKind::Keep);
+
+        let other = Record::srv("_autodiscover._tcp.x.org", 0, 1, 443, "mail.other.net");
+        let c = plan_one(&want, &[other]);
+        assert_eq!((c.kind, c.needs_confirmation), (ChangeKind::Update, true));
+        assert!(c.why.contains("mail.other.net"));
+    }
+
+    #[test]
+    fn alias_never_silently_replaces_a_used_name() {
+        let want = Record::new("CNAME", "autoconfig.x.org", "mail.x.org");
+        let same = Record::new("CNAME", "autoconfig.x.org", "Mail.x.org.");
+        assert_eq!(plan_one(&want, &[same]).kind, ChangeKind::Keep);
+        let used = [
+            Record::new("A", "autoconfig.x.org", "198.51.100.1"),
+            Record::new("AAAA", "autoconfig.x.org", "2001:db8::9"),
+        ];
+        let c = plan_one(&want, &used);
+        assert_eq!((c.kind, c.needs_confirmation), (ChangeKind::Update, true));
+        assert_eq!(c.old.len(), 2);
     }
 }
