@@ -97,7 +97,7 @@ The image runs as a non-root user; to bind ports below 1024 give it
 
 | Crate | What it does |
 | --- | --- |
-| `rexmail` | The binary: `setup`, `serve`, `domain`, `user`, `alias` commands |
+| `rexmail` | The binary: `setup`, `serve`, `healthcheck`, `domain`, `user`, `alias` commands |
 | `rexmail-setup` | The setup wizard: server checks, DNS plan, Cloudflare API |
 | `rexmail-acme` | Automatic certificates: ACME account, TLS-ALPN-01 answer, renewal |
 | `rexmail-autoconfig` | Settings for mail apps: Thunderbird, Outlook and Apple formats, made from the ports the server listens on |

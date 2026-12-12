@@ -1,5 +1,7 @@
 //! The `rexmail` command: runs the server and manages domains and accounts.
 
+mod health;
+
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use rexmail_config::Config;
@@ -37,6 +39,9 @@ enum Command {
     Serve,
     /// Check that the config file is valid.
     CheckConfig,
+    /// Check that the server running on this machine answers on every
+    /// port. Docker's health check runs this.
+    Healthcheck,
     /// Manage the domains this server receives mail for.
     #[command(subcommand)]
     Domain(DomainCmd),
@@ -137,6 +142,7 @@ async fn run(cli: Cli) -> Result<()> {
             println!("{} is valid", cli.config.display());
             Ok(())
         }
+        Command::Healthcheck => health::check(&config).await,
         Command::Setup(_) => unreachable!("handled above"),
         Command::Serve => serve(config, cli.config.clone()).await,
         Command::Domain(cmd) => {
@@ -568,11 +574,27 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
             }
             bail!("a listener stopped");
         }
-        _ = tokio::signal::ctrl_c() => {
+        _ = stop_asked() => {
             info!("shutting down");
             Ok(())
         }
     }
+}
+
+/// Waits for Ctrl+C, or for the SIGTERM that systemd and Docker send.
+async fn stop_asked() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// The listeners that are on, for the panel's overview.
