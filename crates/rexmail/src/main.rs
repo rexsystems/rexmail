@@ -70,8 +70,22 @@ enum UserCmd {
         address: String,
         #[arg(long)]
         password_stdin: bool,
+        /// Let this account manage the server in the web panel.
+        #[arg(long)]
+        admin: bool,
     },
     List,
+    /// Let an account manage the server in the web panel, or stop it.
+    Admin {
+        address: String,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Turn off the second factor (authenticator code and passkeys) of an
+    /// account that lost them, and sign it out everywhere.
+    Reset2fa {
+        address: String,
+    },
     /// Set a new password.
     Passwd {
         address: String,
@@ -143,20 +157,68 @@ async fn run(cli: Cli) -> Result<()> {
                 UserCmd::Add {
                     address,
                     password_stdin,
+                    admin,
                 } => {
                     let (password, generated) = get_password(password_stdin)?;
                     let acc =
                         store.create_account(&address, &rexmail_auth::hash_password(&password)?)?;
-                    println!("created {}", acc.address);
+                    if admin {
+                        store.set_role(acc.id, rexmail_store::Role::Admin)?;
+                    }
+                    println!(
+                        "created {}{}",
+                        acc.address,
+                        if admin { " (admin)" } else { "" }
+                    );
                     if generated {
                         println!("password: {password}");
                         println!("(shown only once; store it in your password manager)");
                     }
                 }
                 UserCmd::List => {
-                    for a in store.accounts()? {
-                        println!("{}", a.address);
+                    for a in store.account_infos()? {
+                        let mut notes = Vec::new();
+                        if a.role == rexmail_store::Role::Admin {
+                            notes.push("admin");
+                        }
+                        if a.disabled {
+                            notes.push("disabled");
+                        }
+                        if a.totp || a.passkeys > 0 {
+                            notes.push("2FA");
+                        }
+                        if notes.is_empty() {
+                            println!("{}", a.address);
+                        } else {
+                            println!("{}  ({})", a.address, notes.join(", "));
+                        }
                     }
+                }
+                UserCmd::Admin { address, remove } => {
+                    let acc = store
+                        .account_by_address(&address)?
+                        .with_context(|| format!("no account {address}"))?;
+                    let role = if remove {
+                        rexmail_store::Role::User
+                    } else {
+                        rexmail_store::Role::Admin
+                    };
+                    store.set_role(acc.id, role)?;
+                    println!("{address} is now {}", role.as_str());
+                }
+                UserCmd::Reset2fa { address } => {
+                    let acc = store
+                        .account_by_address(&address)?
+                        .with_context(|| format!("no account {address}"))?;
+                    store.set_totp_secret(acc.id, None)?;
+                    for p in store.passkeys(acc.id)? {
+                        store.delete_passkey(acc.id, p.id)?;
+                    }
+                    store.delete_sessions_of(acc.id)?;
+                    store.audit("cli", "account.reset_2fa", &address, "")?;
+                    println!(
+                        "second factor turned off for {address}; it was signed out everywhere"
+                    );
                 }
                 UserCmd::Passwd {
                     address,
@@ -164,6 +226,9 @@ async fn run(cli: Cli) -> Result<()> {
                 } => {
                     let (password, generated) = get_password(password_stdin)?;
                     store.set_password_hash(&address, &rexmail_auth::hash_password(&password)?)?;
+                    if let Some(acc) = store.account_by_address(&address)? {
+                        store.delete_sessions_of(acc.id)?;
+                    }
                     println!("password changed for {address}");
                     if generated {
                         println!("password: {password}");

@@ -5,9 +5,11 @@
 //! backend stays behind it so PostgreSQL or S3 can be added later without
 //! touching the protocol code.
 
+mod admin;
 mod blob;
 pub mod time;
 
+pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSession};
 pub use blob::{BlobId, BlobStore};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -247,9 +249,10 @@ impl Store {
     /// Opens (and creates if needed) the store in `data_dir`.
     pub fn open(data_dir: &Path) -> Result<Self> {
         std::fs::create_dir_all(data_dir)?;
-        let conn = Connection::open(data_dir.join("rexmail.db"))?;
+        let mut conn = Connection::open(data_dir.join("rexmail.db"))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
+        admin::migrate(&mut conn)?;
         Ok(Self {
             db: Arc::new(Mutex::new(conn)),
             blobs: BlobStore::open(data_dir.join("blobs"))?,
@@ -297,11 +300,13 @@ impl Store {
         if name.is_empty() || !name.contains('.') {
             return Err(StoreError::Invalid(format!("{name:?} is not a domain")));
         }
-        match self
+        // Bind the result first, so the connection lock is released before
+        // stamp_domain takes it again.
+        let inserted = self
             .conn()
-            .execute("INSERT INTO domains(name) VALUES (?1)", [&name])
-        {
-            Ok(_) => Ok(()),
+            .execute("INSERT INTO domains(name) VALUES (?1)", [&name]);
+        match inserted {
+            Ok(_) => self.stamp_domain(&name),
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {

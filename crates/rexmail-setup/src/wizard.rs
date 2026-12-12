@@ -308,6 +308,10 @@ pub async fn run(args: SetupArgs, config_path: &Path) -> Result<()> {
         line(&ok(), format!("created {admin}"));
         Some(pw)
     };
+    // The first account runs the web panel.
+    if let Some(acc) = store.account_by_address(&admin)? {
+        store.set_role(acc.id, rexmail_store::Role::Admin)?;
+    }
     let keys = rexmail_mailauth::ensure_keys(&store, &domain, rexmail_store::now())?;
     let selectors: Vec<_> = keys
         .iter()

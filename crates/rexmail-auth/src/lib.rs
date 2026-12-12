@@ -254,7 +254,7 @@ impl Authenticator {
         let user = user.to_owned();
         let password = password.to_owned();
         let store = self.store.clone();
-        let result = tokio::task::spawn_blocking(move || match store.account_by_address(&user) {
+        let result = tokio::task::spawn_blocking(move || match store.login_account(&user) {
             Ok(Some(acc)) if verify_password(&password, &acc.password_hash) => Some(acc),
             Ok(Some(_)) => None,
             _ => {
