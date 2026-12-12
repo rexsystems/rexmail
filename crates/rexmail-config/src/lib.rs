@@ -1,0 +1,219 @@
+//! Configuration for rexmail.
+//!
+//! The whole server is configured from one short TOML file. Every field has a
+//! safe default so a minimal file only needs the server hostname.
+
+use serde::{Deserialize, Serialize};
+use std::{net::SocketAddr, path::PathBuf};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read config file {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid config: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("invalid config: {0}")]
+    Invalid(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub server: ServerConfig,
+    #[serde(default)]
+    pub listen: ListenConfig,
+    #[serde(default)]
+    pub tls: TlsConfig,
+    #[serde(default)]
+    pub limits: LimitsConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    /// Public host name of this server, for example `mail.example.com`.
+    pub hostname: String,
+    /// Where the database and message files live.
+    #[serde(default = "default_data_dir")]
+    pub data_dir: PathBuf,
+}
+
+/// Addresses to listen on. Leave a field out to disable that listener.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenConfig {
+    /// SMTP for mail from other servers (port 25).
+    pub smtp: Option<SocketAddr>,
+    /// Submission with STARTTLS (port 587).
+    pub submission: Option<SocketAddr>,
+    /// Submission over implicit TLS (port 465).
+    pub submissions: Option<SocketAddr>,
+    /// IMAP with STARTTLS (port 143).
+    pub imap: Option<SocketAddr>,
+    /// IMAP over implicit TLS (port 993).
+    pub imaps: Option<SocketAddr>,
+}
+
+impl Default for ListenConfig {
+    fn default() -> Self {
+        Self {
+            smtp: Some(([0, 0, 0, 0], 25).into()),
+            submission: Some(([0, 0, 0, 0], 587).into()),
+            submissions: Some(([0, 0, 0, 0], 465).into()),
+            imap: Some(([0, 0, 0, 0], 143).into()),
+            imaps: Some(([0, 0, 0, 0], 993).into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsConfig {
+    /// PEM certificate chain. When both `cert` and `key` are missing, a
+    /// self-signed certificate is generated (only for testing).
+    pub cert: Option<PathBuf>,
+    /// PEM private key.
+    pub key: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsConfig {
+    /// Largest accepted message, in bytes.
+    #[serde(default = "default_max_message_size")]
+    pub max_message_size: usize,
+    /// Most recipients per message.
+    #[serde(default = "default_max_recipients")]
+    pub max_recipients: usize,
+    /// Failed logins allowed per IP address before it is blocked for a while.
+    #[serde(default = "default_auth_failures")]
+    pub auth_failures_per_ip: u32,
+    /// How long an IP address stays blocked, in seconds.
+    #[serde(default = "default_block_seconds")]
+    pub auth_block_seconds: u64,
+    /// Seconds of silence before an SMTP connection is closed.
+    #[serde(default = "default_smtp_timeout")]
+    pub smtp_timeout_seconds: u64,
+    /// Seconds of silence before an IMAP connection is closed (RFC 9051 asks
+    /// for at least 30 minutes).
+    #[serde(default = "default_imap_timeout")]
+    pub imap_timeout_seconds: u64,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            max_message_size: default_max_message_size(),
+            max_recipients: default_max_recipients(),
+            auth_failures_per_ip: default_auth_failures(),
+            auth_block_seconds: default_block_seconds(),
+            smtp_timeout_seconds: default_smtp_timeout(),
+            imap_timeout_seconds: default_imap_timeout(),
+        }
+    }
+}
+
+fn default_data_dir() -> PathBuf {
+    PathBuf::from("/var/lib/rexmail")
+}
+fn default_max_message_size() -> usize {
+    50 * 1024 * 1024
+}
+fn default_max_recipients() -> usize {
+    100
+}
+fn default_auth_failures() -> u32 {
+    10
+}
+fn default_block_seconds() -> u64 {
+    15 * 60
+}
+fn default_smtp_timeout() -> u64 {
+    300
+}
+fn default_imap_timeout() -> u64 {
+    30 * 60
+}
+
+impl Config {
+    pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
+        let cfg: Config = toml::from_str(text)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        Self::from_toml(&text)
+    }
+
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).expect("config always serializes")
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let h = &self.server.hostname;
+        if h.is_empty() || h.len() > 253 || !h.contains('.') {
+            return Err(ConfigError::Invalid(format!(
+                "server.hostname must be a full host name like mail.example.com, got {h:?}"
+            )));
+        }
+        if !h
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        {
+            return Err(ConfigError::Invalid(format!(
+                "server.hostname has invalid characters: {h:?}"
+            )));
+        }
+        if self.tls.cert.is_some() != self.tls.key.is_some() {
+            return Err(ConfigError::Invalid(
+                "tls.cert and tls.key must be set together".into(),
+            ));
+        }
+        if self.limits.max_message_size < 1024 {
+            return Err(ConfigError::Invalid(
+                "limits.max_message_size is too small".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimal_config_gets_defaults() {
+        let cfg = Config::from_toml("[server]\nhostname = \"mail.example.com\"\n").unwrap();
+        assert_eq!(cfg.limits.max_recipients, 100);
+        assert_eq!(cfg.listen.smtp.unwrap().port(), 25);
+        assert!(cfg.tls.cert.is_none());
+    }
+
+    #[test]
+    fn rejects_bad_hostname() {
+        assert!(Config::from_toml("[server]\nhostname = \"localhost\"\n").is_err());
+    }
+
+    #[test]
+    fn rejects_unknown_fields() {
+        assert!(
+            Config::from_toml("[server]\nhostname = \"mail.example.com\"\ntypo = 1\n").is_err()
+        );
+    }
+
+    #[test]
+    fn roundtrip() {
+        let cfg = Config::from_toml("[server]\nhostname = \"mail.example.com\"\n").unwrap();
+        let again = Config::from_toml(&cfg.to_toml()).unwrap();
+        assert_eq!(again.server.hostname, "mail.example.com");
+    }
+}

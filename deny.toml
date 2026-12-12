@@ -1,0 +1,19 @@
+# cargo-deny: known vulnerabilities, duplicate or unwanted crates, and crate
+# sources. License checks are added once the project license is chosen.
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    { name = "openssl", reason = "rexmail uses rustls only" },
+    { name = "openssl-sys", reason = "rexmail uses rustls only" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

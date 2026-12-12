@@ -1,0 +1,23 @@
+[package]
+name = "rexmail-smtp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
+rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
+rexmail-tls = { version = "0.1.0", path = "../rexmail-tls" }
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["full"] }
+tokio-rustls = "0.26.6"
+tracing = "0.1.44"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+base64 = "0.23.1"
+rustls = "0.23.49"
+tempfile = "3.27.0"
+tokio-rustls = "0.26.6"

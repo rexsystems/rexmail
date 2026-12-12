@@ -1,0 +1,84 @@
+# rexmail
+
+A fast, secure, self-hosted mail server written from scratch in Rust.
+One binary (or one Docker image), one short config file, safe defaults.
+
+> **Status: early MVP, not ready for real mail yet.** The goal of the first
+> phase is a server the maintainers run daily on their own domain. Expect
+> breaking changes.
+
+## Why
+
+Existing all-in-one mail servers are either many containers glued together
+(Postfix, Dovecot, Rspamd, a database, a web server…) or have a huge number of
+options. rexmail aims for:
+
+- **5-minute setup:** one command, a few questions; DNS records, DKIM,
+  certificates and client autoconfiguration done for you (in progress).
+- **Secure by default:** TLS 1.2+ only, no login without TLS, Argon2id
+  passwords, per-IP brute-force blocking, no `unsafe` code in the project.
+- **Small and fast:** a single async Rust process; target is a 1 GB VPS.
+- **Fully open source:** no paid "enterprise" edition.
+
+## What works today
+
+| Area | State |
+| --- | --- |
+| SMTP inbound (port 25) | ✅ local delivery, aliases, size limits, STARTTLS, relay protection |
+| SMTP submission (587 / 465) | ✅ STARTTLS and implicit TLS, AUTH PLAIN/LOGIN, send-as checks, outbound queue |
+| Outbound delivery (MX lookup, retries) | 🚧 next |
+| IMAP (143 / 993) | 🚧 next |
+| Storage | ✅ SQLite metadata + deduplicated, zstd-compressed message files |
+| Setup wizard and automatic DNS | 🚧 planned |
+| SPF / DKIM / DMARC | 🚧 planned |
+| Web panel, webmail, JMAP | later phases |
+
+## Quick start (development)
+
+```sh
+cargo build --release
+cp rexmail.example.toml rexmail.toml   # set server.hostname, data_dir, ports
+./target/release/rexmail -c rexmail.toml domain add example.com
+./target/release/rexmail -c rexmail.toml user add you@example.com   # prints a generated password
+./target/release/rexmail -c rexmail.toml serve
+```
+
+Without `[tls] cert/key` a self-signed certificate is generated, which is only
+good for testing.
+
+### Docker
+
+```sh
+docker build -t rexmail .
+docker run --network host -v rexmail:/data rexmail serve
+```
+
+The image runs as a non-root user; to bind ports below 1024 give it
+`--cap-add NET_BIND_SERVICE` or set `net.ipv4.ip_unprivileged_port_start`.
+
+## Layout
+
+| Crate | What it does |
+| --- | --- |
+| `rexmail` | The binary: `serve`, `domain`, `user`, `alias` commands |
+| `rexmail-config` | The TOML config with safe defaults |
+| `rexmail-store` | Accounts, mailboxes, messages, queue (SQLite + blob files) |
+| `rexmail-auth` | Argon2id, SASL decoding, login rate limiting |
+| `rexmail-tls` | rustls setup and STARTTLS-capable streams |
+| `rexmail-smtp` | The SMTP server |
+| `rexmail-imap` | The IMAP server |
+
+Protocols are written in this repository. Well-tested crates are used for
+TLS (rustls) and, as they are added, for message parsing and email
+authentication (`mail-parser`, `mail-auth`), always behind rexmail's own
+interfaces so they can be replaced.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) to report a vulnerability and
+[docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) for what rexmail defends against.
+
+## License
+
+Not chosen yet (AGPL-3.0 or Apache-2.0 are being considered). Until a license
+file is added, no license is granted.

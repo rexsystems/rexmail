@@ -1,0 +1,24 @@
+# rexmail configuration. Only server.hostname is required; everything else
+# has a safe default.
+
+[server]
+hostname = "mail.example.com"
+data_dir = "/var/lib/rexmail"
+
+[listen]
+smtp = "0.0.0.0:25"          # mail from other servers
+submission = "0.0.0.0:587"   # your apps and mail clients (STARTTLS)
+submissions = "0.0.0.0:465"  # same, implicit TLS
+imap = "0.0.0.0:143"
+imaps = "0.0.0.0:993"
+
+[tls]
+# Leave both out to use a self-signed certificate (testing only).
+# cert = "/etc/rexmail/fullchain.pem"
+# key = "/etc/rexmail/privkey.pem"
+
+[limits]
+max_message_size = 52428800  # 50 MiB
+max_recipients = 100
+auth_failures_per_ip = 10
+auth_block_seconds = 900

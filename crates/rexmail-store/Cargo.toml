@@ -1,0 +1,18 @@
+[package]
+name = "rexmail-store"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hex = "0.4.3"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["rt", "sync"] }
+zstd = "0.14.5"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

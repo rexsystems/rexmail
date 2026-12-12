@@ -1,0 +1,20 @@
+# Threat model
+
+This file is updated with every feature that changes what an attacker can
+reach. Status: ✅ done, 🚧 planned.
+
+| Threat | Defence |
+| --- | --- |
+| Password guessing on SMTP/IMAP | Per-IP failure counting and temporary blocking shared by all protocols ✅; Argon2id hashes ✅; same timing for unknown users ✅; per-account limits 🚧 |
+| Sniffing credentials | AUTH is refused without TLS ✅; TLS 1.2/1.3 only via rustls ✅ |
+| STARTTLS command injection | Bytes pipelined after STARTTLS are refused ✅; session state is reset after TLS ✅ |
+| Open relay | Port 25 never relays; submission requires login and TLS ✅ |
+| Sending as someone else | Logged-in users may only use their own address or aliases in MAIL FROM ✅ |
+| Address harvesting | VRFY/EXPN never confirm addresses ✅ |
+| Memory exhaustion by clients | Bounded line lengths, message size limit, recipient limit, connection cap, idle timeouts ✅ |
+| Memory corruption | Rust with `unsafe_code = "forbid"` ✅; fuzzing of parsers 🚧 |
+| Path traversal through stored ids | Blob ids are validated hex digests ✅ |
+| Compromised account used for spam | Sending rate limits and alerts 🚧 |
+| Forged mail in our name | DKIM signing, SPF, DMARC 🚧 |
+| Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
+| Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |

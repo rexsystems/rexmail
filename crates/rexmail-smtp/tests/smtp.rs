@@ -1,0 +1,298 @@
+use rexmail_auth::{Authenticator, hash_password};
+use rexmail_smtp::{Mode, SmtpContext, serve};
+use rexmail_store::Store;
+use std::{sync::Arc, time::Duration};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+const PASSWORD: &str = "correct horse battery";
+
+struct Env {
+    _dir: tempfile::TempDir,
+    store: Store,
+    cert: rustls::pki_types::CertificateDer<'static>,
+    ctx: Arc<SmtpContext>,
+}
+
+fn env() -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    store.add_domain("example.com").unwrap();
+    store
+        .create_account("alice@example.com", &hash_password(PASSWORD).unwrap())
+        .unwrap();
+    store
+        .create_account("bob@example.com", &hash_password(PASSWORD).unwrap())
+        .unwrap();
+    store
+        .add_alias("hello@example.com", "alice@example.com")
+        .unwrap();
+    let (tls, cert) = rexmail_tls::self_signed("mail.example.com").unwrap();
+    let ctx = Arc::new(SmtpContext {
+        auth: Arc::new(Authenticator::new(
+            store.clone(),
+            3,
+            Duration::from_secs(60),
+        )),
+        store: store.clone(),
+        hostname: "mail.example.com".into(),
+        tls: Some(tls),
+        max_message_size: 10_000,
+        max_recipients: 5,
+        timeout: Duration::from_secs(10),
+        max_connections: 10,
+    });
+    Env {
+        _dir: dir,
+        store,
+        cert,
+        ctx,
+    }
+}
+
+async fn start(ctx: Arc<SmtpContext>, mode: Mode) -> std::net::SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(serve(l, mode, ctx));
+    addr
+}
+
+struct Client<S> {
+    io: BufReader<S>,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
+    /// Reads a full (possibly multi-line) reply and returns its last line.
+    async fn reply(&mut self) -> String {
+        let mut all = String::new();
+        loop {
+            let mut line = String::new();
+            self.io.read_line(&mut line).await.unwrap();
+            all.push_str(&line);
+            if line.len() < 4 || line.as_bytes()[3] == b' ' {
+                return all;
+            }
+        }
+    }
+    async fn cmd(&mut self, c: &str) -> String {
+        self.io
+            .get_mut()
+            .write_all(format!("{c}\r\n").as_bytes())
+            .await
+            .unwrap();
+        self.reply().await
+    }
+}
+
+fn tls_connector(cert: &rustls::pki_types::CertificateDer<'static>) -> tokio_rustls::TlsConnector {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert.clone()).unwrap();
+    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    tokio_rustls::TlsConnector::from(Arc::new(cfg))
+}
+
+#[tokio::test]
+async fn inbound_delivers_to_local_users_only() {
+    let e = env();
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    assert!(c.reply().await.starts_with("220 mail.example.com"));
+    let ehlo = c.cmd("EHLO sender.example.org").await;
+    assert!(ehlo.contains("STARTTLS"));
+    assert!(!ehlo.contains("AUTH"), "inbound must never offer AUTH");
+    assert!(
+        c.cmd("MAIL FROM:<x@sender.example.org> SIZE=100")
+            .await
+            .starts_with("250")
+    );
+    assert!(
+        c.cmd("RCPT TO:<someone@elsewhere.net>")
+            .await
+            .starts_with("554")
+    );
+    assert!(
+        c.cmd("RCPT TO:<ghost@example.com>")
+            .await
+            .starts_with("550")
+    );
+    assert!(
+        c.cmd("RCPT TO:<Alice@EXAMPLE.com>")
+            .await
+            .starts_with("250")
+    );
+    assert!(
+        c.cmd("RCPT TO:<hello@example.com>")
+            .await
+            .starts_with("250")
+    );
+    assert!(c.cmd("RCPT TO:<bob@example.com>").await.starts_with("250"));
+    assert!(c.cmd("DATA").await.starts_with("354"));
+    let r = c.cmd("Subject: test\r\n\r\nHello\r\n..dot line\r\n.").await;
+    assert!(r.starts_with("250"), "{r}");
+    assert!(c.cmd("QUIT").await.starts_with("221"));
+
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    let inbox = e.store.mailbox(alice.id, "INBOX").unwrap().unwrap();
+    let msgs = e.store.messages(inbox.id).unwrap();
+    assert_eq!(msgs.len(), 1, "alias and address count once");
+    let raw = String::from_utf8(e.store.read_blob(&msgs[0].blob).unwrap()).unwrap();
+    assert!(
+        raw.starts_with("Return-Path: <x@sender.example.org>\r\nReceived: from sender.example.org")
+    );
+    assert!(raw.ends_with("Hello\r\n.dot line\r\n"));
+    let bob = e
+        .store
+        .account_by_address("bob@example.com")
+        .unwrap()
+        .unwrap();
+    let bob_inbox = e.store.mailbox(bob.id, "INBOX").unwrap().unwrap();
+    assert_eq!(e.store.messages(bob_inbox.id).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn inbound_rejects_big_messages() {
+    let e = env();
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO a.example").await;
+    assert!(
+        c.cmd("MAIL FROM:<x@a.example> SIZE=999999")
+            .await
+            .starts_with("552")
+    );
+    c.cmd("MAIL FROM:<x@a.example>").await;
+    c.cmd("RCPT TO:<alice@example.com>").await;
+    c.cmd("DATA").await;
+    let big = "x".repeat(900);
+    let mut body = String::new();
+    for _ in 0..20 {
+        body.push_str(&big);
+        body.push_str("\r\n");
+    }
+    body.push('.');
+    assert!(c.cmd(&body).await.starts_with("552"));
+    // The session still works after a rejected message.
+    assert!(c.cmd("NOOP").await.starts_with("250"));
+}
+
+#[tokio::test]
+async fn submission_requires_tls_and_auth() {
+    let e = env();
+    let addr = start(e.ctx.clone(), Mode::Submission).await;
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let mut c = Client {
+        io: BufReader::new(tcp),
+    };
+    c.reply().await;
+    let ehlo = c.cmd("EHLO client").await;
+    assert!(!ehlo.contains("AUTH"), "no AUTH before TLS");
+    assert!(
+        c.cmd("AUTH PLAIN AGFsaWNlQGV4YW1wbGUuY29tAHg=")
+            .await
+            .starts_with("530")
+    );
+    assert!(
+        c.cmd("MAIL FROM:<alice@example.com>")
+            .await
+            .starts_with("530")
+    );
+    assert!(c.cmd("STARTTLS").await.starts_with("220"));
+
+    let tcp = c.io.into_inner();
+    let tls = tls_connector(&e.cert)
+        .connect("mail.example.com".try_into().unwrap(), tcp)
+        .await
+        .unwrap();
+    let mut c = Client {
+        io: BufReader::new(tls),
+    };
+    assert!(c.cmd("EHLO client").await.contains("AUTH PLAIN LOGIN"));
+
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let bad = STANDARD.encode(b"\0alice@example.com\0wrong password");
+    assert!(c.cmd(&format!("AUTH PLAIN {bad}")).await.starts_with("535"));
+    // AUTH LOGIN with challenges.
+    assert!(c.cmd("AUTH LOGIN").await.starts_with("334"));
+    assert!(
+        c.cmd(&STANDARD.encode("alice@example.com"))
+            .await
+            .starts_with("334")
+    );
+    assert!(c.cmd(&STANDARD.encode(PASSWORD)).await.starts_with("235"));
+
+    assert!(
+        c.cmd("MAIL FROM:<bob@example.com>")
+            .await
+            .starts_with("553")
+    );
+    assert!(
+        c.cmd("MAIL FROM:<hello@example.com>")
+            .await
+            .starts_with("250")
+    );
+    assert!(
+        c.cmd("RCPT TO:<friend@remote.example>")
+            .await
+            .starts_with("250")
+    );
+    assert!(c.cmd("RCPT TO:<bob@example.com>").await.starts_with("250"));
+    assert!(c.cmd("DATA").await.starts_with("354"));
+    assert!(
+        c.cmd("Subject: hi\r\n\r\nbody\r\n.")
+            .await
+            .starts_with("250")
+    );
+
+    let due = e.store.due(10).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].recipient, "friend@remote.example");
+    assert_eq!(due[0].sender, "hello@example.com");
+    let raw = String::from_utf8(e.store.read_blob(&due[0].blob).unwrap()).unwrap();
+    assert!(raw.starts_with("Received: ") && raw.contains("with ESMTPSA"));
+    assert!(!raw.contains("Return-Path"));
+}
+
+#[tokio::test]
+async fn starttls_rejects_pipelined_plaintext() {
+    let e = env();
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO a.example").await;
+    let r = c.cmd("STARTTLS\r\nMAIL FROM:<evil@a.example>").await;
+    assert!(r.starts_with("554"), "{r}");
+}
+
+#[tokio::test]
+async fn implicit_tls_port() {
+    let e = env();
+    let addr = start(e.ctx.clone(), Mode::SubmissionTls).await;
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let tls = tls_connector(&e.cert)
+        .connect("mail.example.com".try_into().unwrap(), tcp)
+        .await
+        .unwrap();
+    let mut c = Client {
+        io: BufReader::new(tls),
+    };
+    assert!(c.reply().await.starts_with("220"));
+    let ehlo = c.cmd("EHLO client").await;
+    assert!(ehlo.contains("AUTH PLAIN LOGIN") && !ehlo.contains("STARTTLS"));
+}
