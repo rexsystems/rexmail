@@ -13,6 +13,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 rexmail-acme = { version = "0.1.0", path = "../rexmail-acme" }
 rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
 rexmail-config = { version = "0.1.0", path = "../rexmail-config" }
+rexmail-dav = { version = "0.1.0", path = "../rexmail-dav" }
 rexmail-delivery = { version = "0.1.0", path = "../rexmail-delivery" }
 rexmail-filter = { version = "0.1.0", path = "../rexmail-filter" }
 rexmail-imap = { version = "0.1.0", path = "../rexmail-imap" }
