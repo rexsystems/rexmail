@@ -533,9 +533,17 @@ export function MailPage() {
       >
         <div className="space-y-3 border-b px-4 pt-4 pb-3">
           <div className="flex items-baseline gap-3">
-            <h1 className="text-lg font-semibold tracking-tight">
-              {folderLabel(folder)}
-            </h1>
+            <div className="min-w-0">
+              <h1 className="text-lg font-semibold tracking-tight">
+                {folderLabel(folder)}
+              </h1>
+              {folder.owner && (
+                <p className="truncate text-xs text-muted-foreground">
+                  Shared by {folder.owner}
+                  {may(folder, "w") || may(folder, "t") ? "" : ", read only"}
+                </p>
+              )}
+            </div>
             <span className="ml-auto text-xs text-muted-foreground tabular-nums">
               {folder.unread > 0
                 ? `${folder.unread} unread of ${folder.total}`
