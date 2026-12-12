@@ -1,0 +1,78 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
+
+import { Layout } from "@/components/layout";
+import { Skeleton } from "@/components/ui/skeleton";
+import { setUnauthorizedHandler } from "@/lib/api";
+import { useMe } from "@/lib/session";
+import { AccountsPage } from "@/pages/accounts";
+import { AliasesPage } from "@/pages/aliases";
+import { AuditPage } from "@/pages/audit";
+import { DomainDnsPage } from "@/pages/domain-dns";
+import { DomainsPage } from "@/pages/domains";
+import { LoginPage } from "@/pages/login";
+import { OverviewPage } from "@/pages/overview";
+import { SecurityPage } from "@/pages/security";
+
+export function App() {
+  const { data: me, isLoading, isError, error } = useMe();
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      client.setQueryData(["me"], null);
+      navigate("/login", { replace: true });
+    });
+  }, [client, navigate]);
+
+  if (isLoading) {
+    return (
+      <div className="grid min-h-svh place-items-center">
+        <Skeleton className="h-6 w-40" />
+      </div>
+    );
+  }
+  if (isError) {
+    return (
+      <div className="grid min-h-svh place-items-center p-8 text-center">
+        <div>
+          <p className="font-medium">The panel can't reach the server.</p>
+          <p className="mt-1 text-sm text-muted-foreground">{error.message}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!me) {
+    return (
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="*" element={<Navigate to="/login" replace state={{ from: location.pathname }} />} />
+      </Routes>
+    );
+  }
+
+  const admin = me.role === "admin";
+  return (
+    <Routes>
+      <Route path="/login" element={<Navigate to={admin ? "/" : "/security"} replace />} />
+      <Route element={<Layout me={me} />}>
+        {admin && (
+          <>
+            <Route index element={<OverviewPage />} />
+            <Route path="domains" element={<DomainsPage />} />
+            <Route path="domains/:name" element={<DomainDnsPage />} />
+            <Route path="accounts" element={<AccountsPage />} />
+            <Route path="aliases" element={<AliasesPage />} />
+            <Route path="audit" element={<AuditPage />} />
+          </>
+        )}
+        <Route path="security" element={<SecurityPage />} />
+        <Route path="*" element={<Navigate to={admin ? "/" : "/security"} replace />} />
+      </Route>
+    </Routes>
+  );
+}

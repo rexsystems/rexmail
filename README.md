@@ -33,7 +33,8 @@ options. rexmail aims for:
 | Setup wizard | ✅ `rexmail setup`: checks the server (ports, outgoing port 25, clock, reverse DNS, spam blocklists), writes the config, makes the first account and DKIM keys, sets the DNS records through the Cloudflare API (shows every change first, merges SPF, never replaces a record pointing elsewhere without asking) or lists them for other providers, gets a Let's Encrypt certificate once you agree to its terms |
 | Certificates | ✅ ACME with TLS-ALPN-01 on port 443 (no web server needed), renewed in the background a third of the way before expiry and swapped in without a restart |
 | SPF / DKIM / DMARC | ✅ DKIM signing (RSA-2048 and Ed25519 per domain), DNS records shown by `domain add` / `domain dns`; 🚧 checks on incoming mail |
-| Web panel, webmail, JMAP | later phases |
+| Web panel (443) | ✅ HTTPS on the same certificate: overview, domains with live DNS status, accounts, aliases, activity log; sign-in with password plus authenticator app or passkey, or a passkey alone; built with React and shadcn/ui and embedded in the binary |
+| Webmail, JMAP, HTTP API | later phases |
 
 ## Quick start
 
@@ -93,6 +94,8 @@ The image runs as a non-root user; to bind ports below 1024 give it
 | `rexmail-queue` | Outbound delivery to other servers |
 | `rexmail-mailauth` | DKIM keys and signing; SPF/DKIM/DMARC checks next |
 | `rexmail-imap` | The IMAP server |
+| `rexmail-web` | The web panel's HTTPS server, API and sessions |
+| `web/admin` | The panel's pages (React, shadcn/ui, Tailwind); `npm ci && npm run build` before `cargo build` |
 
 Protocols are written in this repository. Well-tested crates are used for
 TLS (rustls), DNS (hickory), message parsing (`mail-parser`) and email
