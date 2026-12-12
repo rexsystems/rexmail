@@ -474,6 +474,7 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
             )
         });
     }
+    let monitor = Arc::new(rexmail_web::Monitor::new(store.clone(), Some(live.clone())));
     let public_url = config.web.url(&config.server.hostname);
     if let Some(addr) = config.listen.https {
         let listener = TcpListener::bind(addr)
@@ -502,6 +503,8 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         web.dav = Some(dav);
         web.sync = Some(sync.clone());
         web.backup = Some(backup.clone());
+        web.logs = config.logs.clone();
+        web.monitor = monitor.clone();
         let app = rexmail_web::router(Arc::new(web));
         let acceptor = rexmail_web::https_config(rexmail_acme::HttpsCerts {
             live: live.clone(),
@@ -525,6 +528,22 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
     if tasks.is_empty() {
         bail!("no listeners enabled in [listen]");
     }
+    if let Some(addr) = config.listen.metrics {
+        let listener = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("cannot listen on {addr} for metrics"))?;
+        info!("metrics listening on {addr}");
+        if !addr.ip().is_loopback() {
+            warn!("anyone who can reach {addr} can read the metrics: keep it on a private network");
+        }
+        let monitor = monitor.clone();
+        tasks.spawn(async move {
+            (
+                "metrics",
+                rexmail_web::serve_monitoring(listener, monitor).await,
+            )
+        });
+    }
     let queue = Arc::new(rexmail_queue::QueueContext {
         store: store.clone(),
         hostname: config.server.hostname.clone(),
@@ -535,7 +554,7 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         relay_tls: None,
     });
     tokio::spawn(rexmail_queue::run(queue));
-    tokio::spawn(maintenance(store.clone()));
+    tokio::spawn(maintenance(store.clone(), config.logs.clone()));
     if config.filter.spam {
         tokio::spawn(rexmail_filter::housekeeping(
             store.clone(),
@@ -574,6 +593,7 @@ fn listener_list(config: &Config) -> Vec<(String, std::net::SocketAddr)> {
         ("ManageSieve", l.managesieve),
         ("HTTPS", l.https),
         ("HTTP", l.http),
+        ("Metrics", l.metrics),
     ]
     .into_iter()
     .filter_map(|(name, addr)| Some((name.to_owned(), addr?)))
@@ -583,30 +603,35 @@ fn listener_list(config: &Config) -> Vec<(String, std::net::SocketAddr)> {
 /// Hourly cleanup: expired panel sessions, uploads nobody used, old
 /// change history, expired records of whom an away reply went to,
 /// MTA-STS policies past their max_age, sends older than a day, room
-/// bookings that ended a month ago and temporary aliases whose time is up.
-async fn maintenance(store: Store) {
+/// bookings that ended a month ago, temporary aliases whose time is up and
+/// log entries past their days.
+async fn maintenance(store: Store, logs: rexmail_config::LogsConfig) {
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tick.tick().await;
+        let logs = logs.clone();
         let done = store
-            .run(|st| -> rexmail_store::Result<(usize, usize, usize)> {
+            .run(move |st| {
                 st.sieve_seen_expire()?;
                 st.mta_sts_expire()?;
                 st.send_events_expire()?;
                 st.resource_bookings_expire()?;
                 st.sweep_aliases()?;
-                Ok((
+                Ok::<_, rexmail_store::StoreError>((
                     st.delete_expired_sessions()?,
                     // Uploads live a day, as RFC 8620 suggests at least an hour.
                     st.sweep_uploads(24 * 3600)?,
                     // A month of changes lets apps that were offline catch up.
                     st.prune_changes(30 * 24 * 3600)?,
+                    st.expire_logs(logs.delivery_days, logs.login_days, logs.audit_days)?,
                 ))
             })
             .await;
         match done {
-            Ok((s, u, c)) if s + u + c > 0 => {
-                info!("cleanup: {s} sessions, {u} uploads, {c} old changes removed")
+            Ok((s, u, c, l)) if s + u + c + l > 0 => {
+                info!(
+                    "cleanup: {s} sessions, {u} uploads, {c} old changes, {l} log entries removed"
+                )
             }
             Ok(_) => {}
             Err(e) => warn!("cleanup failed: {e}"),

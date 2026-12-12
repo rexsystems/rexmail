@@ -14,6 +14,7 @@ workspace = true
 base64 = "0.23.1"
 mail-parser = "1.0.4"
 rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
+rexmail-metrics = { version = "0.1.0", path = "../rexmail-metrics" }
 rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
 rexmail-tls = { version = "0.1.0", path = "../rexmail-tls" }
 tokio = { version = "1.54.2", features = ["full"] }

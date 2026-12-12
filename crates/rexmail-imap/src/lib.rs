@@ -61,9 +61,12 @@ pub async fn serve(
     ctx: Arc<ImapContext>,
 ) -> io::Result<()> {
     let slots = Arc::new(Semaphore::new(ctx.max_connections.max(1)));
+    let name = if implicit_tls { "imaps" } else { "imap" };
+    rexmail_metrics::announce_listener(name);
     loop {
         let (tcp, peer) = listener.accept().await?;
         let Ok(permit) = slots.clone().try_acquire_owned() else {
+            rexmail_metrics::connection_refused(name);
             tokio::spawn(async move {
                 let mut tcp = tcp;
                 let _ = tcp.write_all(b"* BYE Too busy, try again later\r\n").await;
@@ -73,6 +76,7 @@ pub async fn serve(
         let ctx = ctx.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let _open = rexmail_metrics::connection(name);
             if let Err(e) = handle(tcp, peer, implicit_tls, ctx).await {
                 debug!(%peer, "imap session ended: {e}");
             }

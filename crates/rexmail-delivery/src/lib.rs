@@ -8,12 +8,15 @@
 
 use rexmail_mailauth::{Signer, header_facts};
 use rexmail_store::{
-    BccKind, Destination, PlusMode, SendLimitHit, SpamCheck, Store, StoreError, domain_of,
-    normalize_address, now, time::rfc5322,
+    BccKind, DeliveryStatus, Destination, Direction, LoggedDelivery, PlusMode, SendLimitHit,
+    SpamCheck, Store, StoreError, domain_of, normalize_address, now, time::rfc5322,
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    net::IpAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use tokio::sync::Notify;
 use tracing::{info, warn};
@@ -55,6 +58,15 @@ impl Recipient {
             Recipient::Remote(_) => None,
         }
     }
+}
+
+/// Who handed a message over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Source {
+    /// The account that signed in to send it, if one did.
+    pub account: Option<i64>,
+    /// The server or mail app it came from.
+    pub peer: Option<IpAddr>,
 }
 
 /// Where an address leads.
@@ -284,7 +296,7 @@ impl Delivery {
         message: &[u8],
         sign_as: Option<&str>,
         spam: Option<&SpamCheck>,
-        sender: Option<i64>,
+        source: Source,
     ) -> rexmail_store::Result<(usize, usize)> {
         // DKIM only matters to other servers, so only mail leaving this
         // server is signed.
@@ -292,7 +304,7 @@ impl Delivery {
         // A domain's footer goes on mail its accounts send to other
         // servers, before the signature, so the signature covers it.
         let footed;
-        let out_message = match (sender, has_remote) {
+        let out_message = match (source.account, has_remote) {
             (Some(_), true) => {
                 let d = st.domain_options(domain_of(mail_from))?;
                 if d.footer_on {
@@ -318,7 +330,7 @@ impl Delivery {
         let mut local = format!("Return-Path: <{mail_from}>\r\n").into_bytes();
         local.extend_from_slice(received.as_bytes());
         local.extend_from_slice(message);
-        let counts = self.deliver_at(st, mail_from, rcpts, &local, &outbound, spam, sender, 0)?;
+        let counts = self.deliver_at(st, mail_from, rcpts, &local, &outbound, spam, source, 0)?;
         if counts.1 > 0 {
             self.queue_wake.notify_one();
         }
@@ -338,11 +350,11 @@ impl Delivery {
         outbound: &[u8],
         spam: Option<&SpamCheck>,
     ) -> rexmail_store::Result<(usize, usize)> {
-        self.deliver_at(st, mail_from, rcpts, local, outbound, spam, None, 0)
+        let source = Source::default();
+        self.deliver_at(st, mail_from, rcpts, local, outbound, spam, source, 0)
     }
 
-    /// `deliver`, `depth` forwards deep. `sender` is the account that
-    /// signed in to send the message, if one did.
+    /// `deliver`, `depth` forwards deep, for mail that came from `source`.
     #[allow(clippy::too_many_arguments)]
     fn deliver_at(
         &self,
@@ -352,7 +364,7 @@ impl Delivery {
         local: &[u8],
         outbound: &[u8],
         spam: Option<&SpamCheck>,
-        sender: Option<i64>,
+        source: Source,
         depth: u8,
     ) -> rexmail_store::Result<(usize, usize)> {
         let mut accounts: Vec<(i64, Option<(&str, PlusMode)>)> = Vec::new();
@@ -378,6 +390,21 @@ impl Delivery {
         }
         if !accounts.is_empty() {
             let plain = st.put_blob(local)?;
+            let peer = source.peer.map(|ip| ip.to_string()).unwrap_or_default();
+            let log = |id: i64, status, detail: &str| {
+                st.log_delivery(&LoggedDelivery {
+                    direction: if source.account.is_some() || depth > 0 {
+                        Direction::Local
+                    } else {
+                        Direction::In
+                    },
+                    status,
+                    sender: mail_from,
+                    recipient: &st.account_address(id).unwrap_or_default(),
+                    server: &peer,
+                    detail,
+                });
+            };
             for (id, tag) in &accounts {
                 let id = *id;
                 // Subject tags change the message, so that copy gets a
@@ -399,19 +426,27 @@ impl Delivery {
                     Some(check) => st.spam_destination(id, check)?,
                     None => Destination::Inbox,
                 };
+                if spam.is_some() {
+                    rexmail_metrics::SPAM.inc([match &to {
+                        Destination::Inbox => "inbox",
+                        Destination::Junk => "junk",
+                        Destination::Quarantine(_) => "quarantine",
+                    }]);
+                }
                 if let Destination::Quarantine(reason) = &to {
                     if let Some(check) = spam {
                         st.quarantine_add(id, &blob, size, check, reason)?;
                     }
+                    log(id, DeliveryStatus::Held, reason);
                     continue;
                 }
-                if let Some(from) = sender
+                if let Some(from) = source.account
                     && depth == 0
                 {
                     self.answer_invitation(st, id, from, message);
                 }
                 let junk = matches!(to, Destination::Junk);
-                self.apply_rules(
+                let (status, detail) = self.apply_rules(
                     st,
                     id,
                     mail_from,
@@ -422,6 +457,7 @@ impl Delivery {
                     depth,
                     folder.as_deref(),
                 )?;
+                log(id, status, &detail);
                 self.warn_about_quota(st, id)?;
             }
         }
@@ -433,7 +469,7 @@ impl Delivery {
         }
         if depth == 0 {
             let ids: Vec<i64> = accounts.iter().map(|(id, _)| *id).collect();
-            self.copy_by_bcc_maps(st, mail_from, sender, &ids, local, outbound)?;
+            self.copy_by_bcc_maps(st, mail_from, source.account, &ids, local, outbound)?;
         }
         Ok((accounts.len(), remote.len()))
     }
@@ -476,6 +512,14 @@ impl Delivery {
                 Route::Local(id) => {
                     let b = st.put_blob(local)?;
                     st.deliver_to_inbox(id, &b, local.len() as u32)?;
+                    st.log_delivery(&LoggedDelivery {
+                        direction: Direction::Local,
+                        status: DeliveryStatus::Delivered,
+                        sender: mail_from,
+                        recipient: &to,
+                        server: "",
+                        detail: "copied by a BCC map",
+                    });
                 }
                 Route::NoSuchUser => {
                     info!(to, "BCC map points at a missing local address");
@@ -563,6 +607,7 @@ impl Delivery {
     /// Runs the account's forwarding, away reply and Sieve script on a
     /// message stored as `blob`, then files it and sends what they asked
     /// for. Whatever goes wrong with the rules, the message is kept.
+    /// Returns what came of it, for the log.
     #[allow(clippy::too_many_arguments)]
     fn apply_rules(
         &self,
@@ -575,10 +620,10 @@ impl Delivery {
         spam: Option<&SpamCheck>,
         depth: u8,
         tag_folder: Option<&str>,
-    ) -> rexmail_store::Result<()> {
+    ) -> rexmail_store::Result<(DeliveryStatus, String)> {
         let size = local.len() as u32;
         let Some(info) = st.account_info(account_id)? else {
-            return Ok(());
+            return Ok((DeliveryStatus::Rejected, "the account is gone".into()));
         };
         let mut addresses = st.account_addresses(account_id)?;
         if addresses.is_empty() {
@@ -597,6 +642,7 @@ impl Delivery {
                 spammy: junk,
             },
         );
+        let mut folders: Vec<String> = Vec::new();
         for f in &plan.keep {
             let mailbox = match &f.folder {
                 None if junk => st.mailbox(account_id, "Junk")?,
@@ -622,7 +668,14 @@ impl Delivery {
                     .ok_or_else(|| StoreError::NotFound("INBOX".into()))?,
             };
             st.append(mailbox.id, blob, size, now(), &f.flags)?;
+            folders.push(mailbox.name);
         }
+        let mut status = DeliveryStatus::Delivered;
+        let mut detail = if folders.is_empty() {
+            "not kept, as the account's rules say".to_owned()
+        } else {
+            format!("filed in {}", folders.join(", "))
+        };
         let mut queued = false;
         for out in plan.send {
             match out {
@@ -662,7 +715,7 @@ impl Delivery {
                         &local_copy,
                         &msg,
                         None,
-                        None,
+                        Source::default(),
                         depth + 1,
                     )?;
                     queued |= r > 0;
@@ -694,6 +747,10 @@ impl Delivery {
                     info!(account = info.address, to, "automatic reply sent");
                 }
                 rexmail_rules::Outgoing::Reject { to, reason } => {
+                    if folders.is_empty() {
+                        status = DeliveryStatus::Rejected;
+                        detail = format!("rejected by the account's filter: {reason}");
+                    }
                     // Only senders on this server hear back: a notice to
                     // an outside address could go to someone whose
                     // address a spammer forged.
@@ -717,7 +774,7 @@ impl Delivery {
         if queued {
             self.queue_wake.notify_one();
         }
-        Ok(())
+        Ok((status, detail))
     }
 
     /// Sends a whole message for a signed-in account, from the webmail or
@@ -764,7 +821,10 @@ impl Delivery {
                     &p.message,
                     p.sign_as.as_deref(),
                     None,
-                    Some(account_id),
+                    Source {
+                        account: Some(account_id),
+                        peer: None,
+                    },
                 )?;
                 st.record_send(account_id, remote)?;
                 let mut sent_uid = None;
@@ -893,7 +953,7 @@ mod tests {
                 m.as_bytes(),
                 None,
                 None,
-                None,
+                Source::default(),
             )?;
         }
         Ok(r)
@@ -1135,6 +1195,53 @@ mod tests {
         let reply = String::from_utf8(st.read_blob(&replies[0].blob).unwrap()).unwrap();
         assert!(reply.contains("Away this week"), "{reply}");
         assert!(reply.contains("Auto-Submitted: auto-replied"), "{reply}");
+
+        let log = st.deliveries(&Default::default()).unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(
+            (log[0].direction.as_str(), log[0].status.as_str()),
+            ("local", "delivered")
+        );
+        assert_eq!(log[0].detail, "filed in Friends");
+    }
+
+    #[test]
+    fn the_log_tells_kept_mail_from_dropped_and_refused() {
+        let (_d, dl, _, b) = setup();
+        let st = &dl.store;
+        let receive = |script: &str| {
+            st.put_sieve_script(b, "main", script).unwrap();
+            st.set_active_sieve(b, Some("main")).unwrap();
+            dl.finish(
+                st,
+                "carol@example.org",
+                &[Recipient::Local(b)],
+                "Received: test\r\n",
+                &msg("carol@example.org"),
+                None,
+                None,
+                Source {
+                    account: None,
+                    peer: Some("192.0.2.7".parse().unwrap()),
+                },
+            )
+            .unwrap();
+            st.deliveries(&Default::default()).unwrap().remove(0)
+        };
+        let e = receive("keep;");
+        assert_eq!(
+            (e.direction.as_str(), e.server.as_str()),
+            ("in", "192.0.2.7")
+        );
+        assert_eq!(
+            (e.status.as_str(), e.detail.as_str()),
+            ("delivered", "filed in INBOX")
+        );
+        let e = receive("discard;");
+        assert_eq!(e.detail, "not kept, as the account's rules say");
+        let e = receive("require \"reject\"; reject \"no thanks\";");
+        assert_eq!(e.status, "rejected");
+        assert!(e.detail.contains("no thanks"), "{e:?}");
     }
 
     #[tokio::test]
@@ -1160,7 +1267,7 @@ mod tests {
             b"From: carol@example.org\r\nSubject: loop\r\n\r\nhi\r\n",
             None,
             None,
-            None,
+            Source::default(),
         )
         .unwrap();
         // Alice forwards to Bob, Bob back to Alice, who sees her own
@@ -1317,7 +1424,7 @@ mod tests {
             &invite("m4", "20301012T090000Z", "20301012T100000Z", "REQUEST"),
             None,
             None,
-            None,
+            Source::default(),
         )
         .unwrap();
         assert_eq!(st.resource_bookings(room, 0).unwrap().len(), 1);

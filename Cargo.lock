@@ -3004,6 +3004,7 @@ dependencies = [
  "argon2",
  "base64 0.23.1",
  "getrandom 0.4.4",
+ "rexmail-metrics",
  "rexmail-store",
  "tempfile",
  "thiserror 2.0.21",
@@ -3080,6 +3081,7 @@ dependencies = [
  "mail-parser 1.0.4",
  "rexmail-auth",
  "rexmail-mailauth",
+ "rexmail-metrics",
  "rexmail-rules",
  "rexmail-store",
  "tempfile",
@@ -3109,6 +3111,7 @@ dependencies = [
  "base64 0.23.1",
  "mail-parser 1.0.4",
  "rexmail-auth",
+ "rexmail-metrics",
  "rexmail-store",
  "rexmail-tls",
  "rustls",
@@ -3139,6 +3142,7 @@ name = "rexmail-managesieve"
 version = "0.1.0"
 dependencies = [
  "rexmail-auth",
+ "rexmail-metrics",
  "rexmail-rules",
  "rexmail-store",
  "rexmail-tls",
@@ -3148,6 +3152,10 @@ dependencies = [
  "tokio-rustls",
  "tracing",
 ]
+
+[[package]]
+name = "rexmail-metrics"
+version = "0.1.0"
 
 [[package]]
 name = "rexmail-queue"
@@ -3213,6 +3221,7 @@ dependencies = [
  "rexmail-delivery",
  "rexmail-filter",
  "rexmail-mailauth",
+ "rexmail-metrics",
  "rexmail-store",
  "rexmail-tls",
  "rustls",
@@ -3228,11 +3237,13 @@ name = "rexmail-store"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "rexmail-metrics",
  "rusqlite",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "zstd",
 ]
 
@@ -3311,6 +3322,7 @@ dependencies = [
  "rexmail-filter",
  "rexmail-imap",
  "rexmail-mailauth",
+ "rexmail-metrics",
  "rexmail-rules",
  "rexmail-setup",
  "rexmail-store",

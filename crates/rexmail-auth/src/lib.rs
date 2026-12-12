@@ -4,6 +4,7 @@ use argon2::{
     Argon2,
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
+use rexmail_store::LoginVia;
 use std::{
     collections::HashMap,
     net::IpAddr,
@@ -115,7 +116,8 @@ impl RateLimiter {
         }
     }
 
-    pub fn record_failure(&self, ip: IpAddr) {
+    /// Counts a failure. True when it is the one that gets `ip` blocked.
+    pub fn record_failure(&self, ip: IpAddr) -> bool {
         let now = Instant::now();
         let mut map = self.map();
         if map.len() > 100_000 {
@@ -134,9 +136,11 @@ impl RateLimiter {
             e.first = now;
         }
         e.failures += 1;
-        if e.failures >= self.max_failures {
+        let blocked = e.failures >= self.max_failures;
+        if blocked {
             e.blocked_until = Some(now + self.window);
         }
+        blocked
     }
 
     pub fn record_success(&self, ip: IpAddr) {
@@ -172,10 +176,12 @@ mod tests {
         let l = RateLimiter::new(3, Duration::from_secs(60));
         let ip: IpAddr = "192.0.2.1".parse().unwrap();
         let other: IpAddr = "192.0.2.2".parse().unwrap();
+        let mut blocked = false;
         for _ in 0..3 {
-            assert!(l.allowed(ip));
-            l.record_failure(ip);
+            assert!(!blocked && l.allowed(ip));
+            blocked = l.record_failure(ip);
         }
+        assert!(blocked, "the last failure blocks the address");
         assert!(!l.allowed(ip));
         assert!(l.allowed(other));
     }
@@ -256,32 +262,74 @@ impl Authenticator {
         self.limiter.record_failure(ip);
     }
 
+    /// Counts a failed panel sign-in toward the per-IP limit and writes it
+    /// to the log. `user` may be empty when nobody knows who it was.
+    pub fn panel_failure(&self, ip: IpAddr, user: &str, why: &str) {
+        let why = self.count_failure(ip, why);
+        self.store
+            .log_login(LoginVia::Panel, user, false, &why, &ip.to_string());
+    }
+
+    /// Counts a failure and returns what to write in the log about it.
+    fn count_failure(&self, ip: IpAddr, why: &str) -> String {
+        if self.limiter.record_failure(ip) {
+            format!("{why}; the address is blocked for now")
+        } else {
+            why.to_owned()
+        }
+    }
+
+    /// Writes a checked login to the log.
+    async fn log(&self, ip: IpAddr, via: LoginVia, user: &str, ok: bool, detail: String) {
+        let user = user.to_owned();
+        self.store
+            .run(move |s| s.log_login(via, &user, ok, &detail, &ip.to_string()))
+            .await;
+    }
+
+    /// Why a login found no account it may use.
+    fn no_account(store: &rexmail_store::Store, user: &str) -> &'static str {
+        match store.account_by_address(user) {
+            Ok(Some(_)) => "the account is turned off",
+            Ok(None) => "no such account",
+            Err(_) => "the accounts can't be read",
+        }
+    }
+
     /// The store logins are checked against.
     pub fn store(&self) -> &rexmail_store::Store {
         &self.store
     }
 
     /// Checks the account password alone, for the web panel, which asks
-    /// for its own second factor afterwards. App passwords don't work here.
+    /// for its own second factor afterwards and logs the sign-in once it is
+    /// complete. App passwords don't work here.
     pub async fn login_panel(&self, ip: IpAddr, user: &str, password: &str) -> LoginResult {
         if !self.limiter.allowed(ip) {
+            rexmail_metrics::LOGINS.inc([LoginVia::Panel.as_str(), "blocked"]);
             return LoginResult::Blocked;
         }
+        let typed = user;
         let user = user.to_owned();
         let password = password.to_owned();
         let store = self.store.clone();
-        let result = tokio::task::spawn_blocking(move || match store.login_account(&user) {
-            Ok(Some(acc)) if verify_password(&password, &acc.password_hash) => LoginResult::Ok(acc),
-            Ok(Some(_)) => LoginResult::BadCredentials,
+        let (result, why) = tokio::task::spawn_blocking(move || match store.login_account(&user) {
+            Ok(Some(acc)) if verify_password(&password, &acc.password_hash) => {
+                (LoginResult::Ok(acc), "")
+            }
+            Ok(Some(_)) => (LoginResult::BadCredentials, "wrong password"),
             _ => {
                 verify_dummy(&password);
-                LoginResult::BadCredentials
+                (LoginResult::BadCredentials, Self::no_account(&store, &user))
             }
         })
         .await
-        .unwrap_or(LoginResult::BadCredentials);
+        .unwrap_or((LoginResult::BadCredentials, "the check failed"));
         match result {
-            LoginResult::BadCredentials => self.limiter.record_failure(ip),
+            LoginResult::BadCredentials => {
+                let why = self.count_failure(ip, why);
+                self.log(ip, LoginVia::Panel, typed, false, why).await;
+            }
             _ => self.limiter.record_success(ip),
         }
         result
@@ -297,39 +345,50 @@ impl Authenticator {
         password: &str,
         protocol: rexmail_store::Protocol,
     ) -> LoginResult {
+        let via = LoginVia::App(protocol);
         if !self.limiter.allowed(ip) {
+            rexmail_metrics::LOGINS.inc([via.as_str(), "blocked"]);
             return LoginResult::Blocked;
         }
+        let typed = user;
         let user = user.to_owned();
         let password = password.to_owned();
         let store = self.store.clone();
         let ip_text = ip.to_string();
-        let result = tokio::task::spawn_blocking(move || {
+        let (result, how) = tokio::task::spawn_blocking(move || {
             let acc = match store.login_account(&user) {
                 Ok(Some(acc)) => acc,
                 _ => {
                     verify_dummy(&password);
-                    return LoginResult::BadCredentials;
+                    return (LoginResult::BadCredentials, Self::no_account(&store, &user));
                 }
             };
             if let Ok(Some(_)) = store.use_app_password(acc.id, &password, protocol, &ip_text) {
-                return LoginResult::Ok(acc);
+                return (LoginResult::Ok(acc), "app password");
             }
             if !verify_password(&password, &acc.password_hash) {
-                return LoginResult::BadCredentials;
+                return (LoginResult::BadCredentials, "wrong password");
             }
             match store.has_second_factor(acc.id) {
-                Ok(false) => LoginResult::Ok(acc),
-                Ok(true) => LoginResult::NeedsAppPassword,
-                Err(_) => LoginResult::BadCredentials,
+                Ok(false) => (LoginResult::Ok(acc), "password"),
+                Ok(true) => (
+                    LoginResult::NeedsAppPassword,
+                    "right password, but this account needs an app password",
+                ),
+                Err(_) => (LoginResult::BadCredentials, "the account can't be read"),
             }
         })
         .await
-        .unwrap_or(LoginResult::BadCredentials);
-        match result {
-            LoginResult::BadCredentials => self.limiter.record_failure(ip),
-            _ => self.limiter.record_success(ip),
-        }
+        .unwrap_or((LoginResult::BadCredentials, "the check failed"));
+        let detail = match result {
+            LoginResult::BadCredentials => self.count_failure(ip, how),
+            _ => {
+                self.limiter.record_success(ip);
+                how.to_owned()
+            }
+        };
+        let ok = matches!(result, LoginResult::Ok(_));
+        self.log(ip, via, typed, ok, detail).await;
         result
     }
 }
@@ -395,6 +454,45 @@ mod sasl_tests {
         assert!(ok(auth
             .login(ip, "bob@example.com", "aaaabbbbccccdddd", P)
             .await));
+        let log = store.logins(&Default::default()).unwrap();
+        assert_eq!(log[0].detail, "app password");
+        assert!(!log[1].ok && log[1].detail.contains("needs an app password"));
+        assert_eq!(log[2].protocol, "smtp");
+    }
+
+    #[tokio::test]
+    async fn the_panel_logs_failures_but_leaves_success_to_the_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = rexmail_store::Store::open(dir.path()).unwrap();
+        store.add_domain("example.com").unwrap();
+        let hash = hash_password("account password").unwrap();
+        let acc = store.create_account("bob@example.com", &hash).unwrap();
+        let auth = Authenticator::new(store.clone(), 10, Duration::from_secs(60));
+        let ip: IpAddr = "192.0.2.11".parse().unwrap();
+        let try_login = |pw: &'static str| auth.login_panel(ip, "bob@example.com", pw);
+        assert!(matches!(
+            try_login("account password").await,
+            LoginResult::Ok(_)
+        ));
+        assert!(store.logins(&Default::default()).unwrap().is_empty());
+        try_login("not the password").await;
+        store.set_disabled(acc.id, true).unwrap();
+        try_login("account password").await;
+        auth.panel_failure(ip, "bob@example.com", "wrong authenticator code");
+        let why: Vec<String> = store
+            .logins(&Default::default())
+            .unwrap()
+            .into_iter()
+            .map(|e| e.detail)
+            .collect();
+        assert_eq!(
+            why,
+            [
+                "wrong authenticator code",
+                "the account is turned off",
+                "wrong password"
+            ]
+        );
     }
 
     #[tokio::test]
@@ -429,6 +527,28 @@ mod sasl_tests {
             auth.login(ip, "alice@example.com", "correct horse battery", P)
                 .await,
             LoginResult::Blocked
+        );
+        // Newest first; the blocked try isn't written down.
+        let log = auth.store().logins(&Default::default()).unwrap();
+        let seen: Vec<(bool, &str, &str)> = log
+            .iter()
+            .map(|e| (e.ok, e.address.as_str(), e.detail.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    false,
+                    "ghost@example.com",
+                    "no such account; the address is blocked for now"
+                ),
+                (false, "alice@example.com", "wrong password"),
+                (true, "alice@example.com", "password"),
+            ]
+        );
+        assert!(
+            log.iter()
+                .all(|e| e.protocol == "imap" && e.ip == "192.0.2.9")
         );
     }
 }

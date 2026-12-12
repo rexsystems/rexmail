@@ -12,7 +12,10 @@ mod resolve;
 pub use client::Outcome;
 pub use resolve::{Resolver, Target};
 
-use rexmail_store::{QueuedMessage, Store, TlsPolicy, domain_of, now, time::rfc5322};
+use rexmail_store::{
+    DeliveryStatus, Direction, LoggedDelivery, QueuedMessage, Store, TlsPolicy, domain_of, now,
+    time::rfc5322,
+};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{Notify, Semaphore};
 use tracing::{info, warn};
@@ -75,8 +78,10 @@ pub async fn run_once(ctx: &Arc<QueueContext>) -> rexmail_store::Result<usize> {
 
 /// Tries one queue entry and records the result.
 pub async fn process(ctx: &QueueContext, item: QueuedMessage) -> Outcome {
-    let outcome = attempt(ctx, &item).await;
+    let mut server = String::new();
+    let outcome = attempt(ctx, &item, &mut server).await;
     let id = item.id;
+    let expired = now() - item.created_at > MAX_QUEUE_AGE;
     let res = match &outcome {
         Outcome::Delivered(reply) => {
             info!(id, to = %item.recipient, "delivered: {reply}");
@@ -88,7 +93,7 @@ pub async fn process(ctx: &QueueContext, item: QueuedMessage) -> Outcome {
             ctx.store.run(move |s| s.dequeue(id)).await
         }
         Outcome::Temporary(reason) => {
-            if now() - item.created_at > MAX_QUEUE_AGE {
+            if expired {
                 warn!(id, to = %item.recipient, "giving up after 5 days: {reason}");
                 bounce(ctx, &item, &format!("gave up after 5 days: {reason}")).await;
                 ctx.store.run(move |s| s.dequeue(id)).await
@@ -105,10 +110,43 @@ pub async fn process(ctx: &QueueContext, item: QueuedMessage) -> Outcome {
     if let Err(e) = res {
         warn!(id, "could not update queue: {e}");
     }
+    log(ctx, item, server, outcome.clone(), expired).await;
     outcome
 }
 
-async fn attempt(ctx: &QueueContext, item: &QueuedMessage) -> Outcome {
+/// Writes the attempt to the delivery log.
+async fn log(
+    ctx: &QueueContext,
+    item: QueuedMessage,
+    server: String,
+    outcome: Outcome,
+    expired: bool,
+) {
+    let (status, detail) = match outcome {
+        Outcome::Delivered(reply) => (DeliveryStatus::Delivered, reply),
+        Outcome::Permanent(reason) => (DeliveryStatus::Rejected, reason),
+        Outcome::Temporary(reason) if expired => (
+            DeliveryStatus::Rejected,
+            format!("gave up after 5 days: {reason}"),
+        ),
+        Outcome::Temporary(reason) => (DeliveryStatus::Deferred, reason),
+    };
+    ctx.store
+        .run(move |s| {
+            s.log_delivery(&LoggedDelivery {
+                direction: Direction::Out,
+                status,
+                sender: &item.sender,
+                recipient: &item.recipient,
+                server: &server,
+                detail: &detail,
+            })
+        })
+        .await;
+}
+
+/// Tries one entry; `server` is set to the name of the last server tried.
+async fn attempt(ctx: &QueueContext, item: &QueuedMessage, server: &mut String) -> Outcome {
     let blob = item.blob.clone();
     let data = match ctx.store.run(move |s| s.read_blob(&blob)).await {
         Ok(d) => d,
@@ -121,6 +159,7 @@ async fn attempt(ctx: &QueueContext, item: &QueuedMessage) -> Outcome {
         let sender = item.sender.clone();
         match ctx.store.run(move |s| s.relay_for(&sender)).await {
             Ok(Some(relay)) => {
+                server.clone_from(&relay.host);
                 return client::relay(ctx, &relay, &item.sender, &item.recipient, &data).await;
             }
             Ok(None) => {}
@@ -146,6 +185,7 @@ async fn attempt(ctx: &QueueContext, item: &QueuedMessage) -> Outcome {
     }
     let mut last = Outcome::Temporary("no mail server reachable".into());
     for t in targets {
+        server.clone_from(&t.host);
         let o = client::deliver(ctx, &t, &plan, &item.sender, &item.recipient, &data).await;
         match o {
             Outcome::Delivered(_) | Outcome::Permanent(_) => return o,

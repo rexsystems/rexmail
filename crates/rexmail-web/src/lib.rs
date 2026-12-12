@@ -28,8 +28,10 @@ mod forwarding;
 mod imapsync;
 mod jmap;
 mod limits;
+mod logs;
 mod mail;
 mod me;
+mod monitor;
 mod resources;
 mod rules;
 mod server;
@@ -38,6 +40,7 @@ mod spam;
 mod tls;
 mod totp;
 
+pub use monitor::{Monitor, serve_monitoring};
 pub use server::{http_redirect, https_config, serve_https};
 
 use axum::{
@@ -86,6 +89,10 @@ pub struct WebContext {
     pub sync: Option<Arc<rexmail_sync::SyncService>>,
     /// Backups, when the server runs them.
     pub backup: Option<Arc<rexmail_backup::BackupService>>,
+    /// How long the logs are kept, to say so on their page.
+    pub logs: rexmail_config::LogsConfig,
+    /// Health and metrics.
+    pub monitor: Arc<Monitor>,
 }
 
 /// Short-lived state between two steps of a login or a setup.
@@ -143,6 +150,7 @@ impl WebContext {
         }
         let delivery = Arc::new(rexmail_delivery::Delivery::new(store.clone(), hostname));
         WebContext {
+            monitor: Arc::new(Monitor::new(store.clone(), None)),
             store,
             auth,
             delivery,
@@ -158,6 +166,7 @@ impl WebContext {
             pending: Mutex::new(Pending::default()),
             sync: None,
             backup: None,
+            logs: rexmail_config::LogsConfig::default(),
         }
     }
 
@@ -349,6 +358,9 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             delete(addressing::delete_recipient_map),
         )
         .route("/audit", get(admin::audit))
+        .route("/logs/deliveries", get(logs::deliveries))
+        .route("/logs/logins", get(logs::logins))
+        .route("/metrics", get(monitor::panel_metrics))
         .route("/mail/identities", get(mail::get_identities))
         .route(
             "/mail/mailboxes",
@@ -401,6 +413,7 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .map(|d| rexmail_dav::routes(d, dav::client_ip));
     let mut app = Router::new()
         .nest("/api", api)
+        .route("/healthz", get(monitor::panel_health))
         .merge(jmap::routes())
         .fallback(dav::fallback)
         .with_state(ctx);

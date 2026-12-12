@@ -16,6 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use rexmail_auth::LoginResult;
+use rexmail_store::LoginVia;
 use serde::Deserialize;
 use serde_json::json;
 use std::{sync::Arc, time::Instant};
@@ -43,12 +44,17 @@ fn signed_in(
         .account_info(account_id)?
         .ok_or_else(ApiError::unauthorized)?;
     if info.disabled {
+        let store = &ctx.store;
+        let why = "the account is turned off";
+        store.log_login(LoginVia::Panel, &info.address, false, why, &ip.to_string());
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "this account is turned off; ask an admin",
         ));
     }
     let cookie = start_session(ctx, account_id, ip, headers)?;
+    ctx.store
+        .log_login(LoginVia::Panel, &info.address, true, how, &ip.to_string());
     if let Err(e) = ctx
         .store
         .audit(&info.address, "login", how, &ip.to_string())
@@ -137,7 +143,9 @@ pub async fn totp(
         None => false,
     };
     if !ok {
-        ctx.auth.note_failure(ip);
+        let address = ctx.store.account_address(account_id)?;
+        ctx.auth
+            .panel_failure(ip, &address, "wrong authenticator code");
         let mut p = ctx.pending();
         if let Some(t) = p.tickets.get_mut(&body.ticket) {
             t.failures += 1;
@@ -249,28 +257,30 @@ pub async fn passkey_finish(
         .passkey_logins
         .remove(&body.id)
         .ok_or_else(expired)?;
-    let refused = || {
-        ctx.auth.note_failure(ip);
+    let refused = |account: Option<i64>| {
+        let address = account.and_then(|id| ctx.store.account_address(id).ok());
+        ctx.auth
+            .panel_failure(ip, &address.unwrap_or_default(), "passkey not accepted");
         ApiError::new(StatusCode::UNAUTHORIZED, "that passkey wasn't accepted")
     };
     let cred_id: Vec<u8> = body.credential.get_credential_id().to_vec();
     let stored = ctx
         .store
         .passkey_by_credential(&cred_id)?
-        .ok_or_else(refused)?;
+        .ok_or_else(|| refused(None))?;
     let mut key: Passkey = serde_json::from_str(&stored.data).map_err(ApiError::internal)?;
     let result = match state {
         PasskeyLogin::For(account_id, state) => {
             if stored.account_id != account_id {
-                return Err(refused());
+                return Err(refused(Some(account_id)));
             }
             webauthn
                 .finish_passkey_authentication(&body.credential, &state)
-                .map_err(|_| refused())?
+                .map_err(|_| refused(Some(stored.account_id)))?
         }
         PasskeyLogin::Discoverable(state) => webauthn
             .finish_discoverable_authentication_v2(&body.credential, state, &key)
-            .map_err(|_| refused())?,
+            .map_err(|_| refused(Some(stored.account_id)))?,
     };
     // Saved every time: the counter may move, and "last used" always does.
     key.update_credential(&result);

@@ -83,6 +83,16 @@ async fn delivers_over_starttls() {
     let raw = String::from_utf8(remote.read_blob(&msgs[0].blob).unwrap()).unwrap();
     assert!(raw.contains("with ESMTPS"), "delivery must use TLS: {raw}");
     assert!(raw.ends_with("\r\n.leading dot\r\nbye\r\n"));
+
+    let log = local.deliveries(&Default::default()).unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(
+        (log[0].direction.as_str(), log[0].status.as_str()),
+        ("out", "delivered")
+    );
+    assert_eq!(log[0].server, "mx.remote.example");
+    assert_eq!(log[0].recipient, "b@remote.example");
+    assert!(log[0].detail.contains("accepted"), "{:?}", log[0]);
 }
 
 #[tokio::test]
@@ -107,6 +117,9 @@ async fn unknown_recipient_bounces_to_sender() {
     let raw = String::from_utf8(local.read_blob(&msgs[0].blob).unwrap()).unwrap();
     assert!(raw.contains("Subject: Undelivered mail to nobody@remote.example"));
     assert!(raw.contains("550"));
+    let log = local.deliveries(&Default::default()).unwrap();
+    assert_eq!((log.len(), log[0].status.as_str()), (1, "rejected"));
+    assert!(log[0].detail.contains("550"), "{:?}", log[0]);
 }
 
 #[tokio::test]
@@ -131,6 +144,17 @@ async fn unreachable_server_is_retried_later() {
         local.due(10).unwrap().is_empty(),
         "retry is scheduled later"
     );
+    let log = local.deliveries(&Default::default()).unwrap();
+    assert_eq!((log.len(), log[0].status.as_str()), (1, "deferred"));
+
+    // Five days on, the same failure is the last one.
+    local.lease(id, 0).unwrap();
+    let mut item = local.due(10).unwrap().pop().unwrap();
+    item.created_at -= rexmail_queue::MAX_QUEUE_AGE + 1;
+    rexmail_queue::process(&ctx, item).await;
+    let log = local.deliveries(&Default::default()).unwrap();
+    assert_eq!(log[0].status, "rejected");
+    assert!(log[0].detail.starts_with("gave up after 5 days"));
     let _ = id;
 }
 
