@@ -1,0 +1,37 @@
+[package]
+name = "rexmail-backup"
+description = "Encrypted backups and restores for rexmail: whole server, domains and mailboxes, to disk or S3"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+argon2 = "0.6.0"
+aws-lc-rs = "1.20.0"
+base64 = "0.23.1"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+hex = "0.4.3"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+percent-encoding = "2.3.2"
+rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
+rexmail-vault = { version = "0.1.0", path = "../rexmail-vault" }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["full"] }
+tracing = "0.1.44"
+zeroize = "1.9.2"
+zstd = "0.14.5"
+
+[dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query"] }
+percent-encoding = "2.3.2"
+tempfile = "3.27.0"
