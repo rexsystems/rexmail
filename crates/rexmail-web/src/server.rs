@@ -51,6 +51,7 @@ pub async fn serve_https(
     app: Router,
 ) -> std::io::Result<()> {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    rexmail_metrics::announce_listener("https");
     loop {
         let (sock, peer) = match listener.accept().await {
             Ok(c) => c,
@@ -61,12 +62,14 @@ pub async fn serve_https(
             }
         };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
+            rexmail_metrics::connection_refused("https");
             continue;
         };
         let tls = tls.clone();
         let app = app.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let _open = rexmail_metrics::connection("https");
             let Ok(Ok(stream)) =
                 tokio::time::timeout(Duration::from_secs(10), tls.accept(sock)).await
             else {

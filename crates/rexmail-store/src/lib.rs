@@ -14,6 +14,7 @@ mod blob;
 mod delegation;
 mod forwarding;
 mod jmap;
+mod logs;
 mod mail;
 mod quota;
 mod rules;
@@ -35,6 +36,10 @@ pub use blob::{BlobId, BlobStore};
 pub use delegation::{Booking, BookingOutcome, Resource, ResourceBooking, ResourceKind};
 pub use forwarding::{ForwardingHost, HostPattern};
 pub use jmap::{ChangeKind, Changes, Upload};
+pub use logs::{
+    DeliveryEntry, DeliverySearch, DeliveryStatus, Direction, LogPage, LoggedDelivery, LoginEntry,
+    LoginSearch, LoginVia, MAX_LOG_PAGE, QueueStats,
+};
 pub use mail::{ListFilter, ListedMessage, MailboxCounts, Summary};
 pub use quota::{
     AccountLimits, DomainLimits, QuotaFull, SETTING_SEND_PER_DAY, SETTING_SEND_PER_HOUR,

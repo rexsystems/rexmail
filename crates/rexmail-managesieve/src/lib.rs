@@ -42,9 +42,11 @@ const MAX_ERRORS: u32 = 20;
 /// Accepts connections on `listener` until it fails.
 pub async fn serve(listener: TcpListener, ctx: Arc<SieveContext>) -> io::Result<()> {
     let slots = Arc::new(Semaphore::new(ctx.max_connections.max(1)));
+    rexmail_metrics::announce_listener("managesieve");
     loop {
         let (tcp, peer) = listener.accept().await?;
         let Ok(permit) = slots.clone().try_acquire_owned() else {
+            rexmail_metrics::connection_refused("managesieve");
             tokio::spawn(async move {
                 let mut tcp = tcp;
                 let _ = tcp
@@ -56,6 +58,7 @@ pub async fn serve(listener: TcpListener, ctx: Arc<SieveContext>) -> io::Result<
         let ctx = ctx.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let _open = rexmail_metrics::connection("managesieve");
             if let Err(e) = handle(tcp, peer, ctx).await {
                 debug!(%peer, "managesieve session ended: {e}");
             }

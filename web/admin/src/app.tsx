@@ -24,6 +24,7 @@ import { CalendarsPage } from "@/pages/calendars";
 import { FiltersPage } from "@/pages/filters";
 import { ScheduledPage } from "@/pages/scheduled";
 import { LoginPage } from "@/pages/login";
+import { LogsPage } from "@/pages/logs";
 import { MailImportPage } from "@/pages/mail-import";
 import { MailPage } from "@/pages/mail";
 import { OverviewPage } from "@/pages/overview";
@@ -96,6 +97,7 @@ export function App() {
             <Route path="tls" element={<TlsPage />} />
             <Route path="spam/server" element={<SpamAdminPage />} />
             <Route path="backups" element={<BackupsPage />} />
+            <Route path="logs" element={<LogsPage />} />
             <Route path="audit" element={<AuditPage />} />
           </>
         )}

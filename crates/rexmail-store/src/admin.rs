@@ -73,6 +73,8 @@ const MIGRATIONS: &[&str] = &[
     crate::scheduled::MIGRATION,
     // 15: folders shared with other accounts (IMAP ACL).
     crate::sharing::MIGRATION,
+    // 16: delivery and sign-in logs.
+    crate::logs::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

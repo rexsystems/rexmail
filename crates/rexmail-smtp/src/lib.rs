@@ -16,8 +16,8 @@ mod forwarders;
 pub use address::{Path, parse_path};
 
 use rexmail_auth::{Authenticator, LoginResult, decode_b64_line, decode_sasl_plain};
-use rexmail_delivery::{Delivery, Recipient, Route, SubmitError};
-use rexmail_store::Store;
+use rexmail_delivery::{Delivery, Recipient, Route, Source, SubmitError};
+use rexmail_store::{DeliveryStatus, Direction, LoggedDelivery, Store, domain_of};
 use rexmail_tls::{MaybeTls, TlsAcceptor, read_line_limited};
 use std::{
     io,
@@ -47,6 +47,15 @@ pub enum Mode {
 impl Mode {
     fn is_submission(self) -> bool {
         !matches!(self, Mode::Inbound)
+    }
+
+    /// The listener's name in the metrics.
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Inbound => "smtp",
+            Mode::Submission => "submission",
+            Mode::SubmissionTls => "submissions",
+        }
     }
 }
 
@@ -111,9 +120,11 @@ static SESSION_IDS: AtomicU64 = AtomicU64::new(1);
 /// Accepts connections on `listener` until it fails.
 pub async fn serve(listener: TcpListener, mode: Mode, ctx: Arc<SmtpContext>) -> io::Result<()> {
     let slots = Arc::new(Semaphore::new(ctx.max_connections.max(1)));
+    rexmail_metrics::announce_listener(mode.name());
     loop {
         let (tcp, peer) = listener.accept().await?;
         let Ok(permit) = slots.clone().try_acquire_owned() else {
+            rexmail_metrics::connection_refused(mode.name());
             // Too busy: say so and hang up instead of queueing without end.
             tokio::spawn(async move {
                 let mut tcp = tcp;
@@ -126,6 +137,7 @@ pub async fn serve(listener: TcpListener, mode: Mode, ctx: Arc<SmtpContext>) -> 
         let ctx = ctx.clone();
         tokio::spawn(async move {
             let _permit = permit;
+            let _open = rexmail_metrics::connection(mode.name());
             if let Err(e) = handle(tcp, peer, mode, ctx).await {
                 debug!(%peer, "smtp session ended: {e}");
             }
@@ -569,6 +581,8 @@ async fn cmd_rcpt(
         return send(conn, &format!("555 5.5.4 Unsupported parameter {k}")).await;
     }
     let addr = path.address;
+    let from = s.mail_from.clone().unwrap_or_default();
+    let to = [Recipient::Remote(addr.clone())];
     let lookup = addr.clone();
     let res = ctx
         .store
@@ -581,6 +595,8 @@ async fn cmd_rcpt(
         }
         Ok(Route::Local(account_id)) => {
             if !conn.get_ref().is_tls() && requires_tls(ctx, account_id).await {
+                let why = "the mailbox takes mail only over TLS";
+                log_refused(ctx, s, &from, &to, DeliveryStatus::Rejected, why).await;
                 return send(
                     conn,
                     "530 5.7.0 This mailbox takes mail only over TLS; send STARTTLS first",
@@ -594,6 +610,8 @@ async fn cmd_rcpt(
                 .await
                 .unwrap_or(None);
             if full.is_some() {
+                let why = "the mailbox is full";
+                log_refused(ctx, s, &from, &to, DeliveryStatus::Deferred, why).await;
                 return send(conn, "452 4.2.2 The mailbox is full; try again later").await;
             }
             if let Some(g) = ctx.greylist
@@ -602,6 +620,7 @@ async fn cmd_rcpt(
                 && greylisted(ctx, g, s, &addr, account_id).await
             {
                 info!(session = s.id, peer = %s.peer, rcpt = %addr, "greylisted");
+                log_refused(ctx, s, &from, &to, DeliveryStatus::Deferred, "greylisted").await;
                 return send(
                     conn,
                     "451 4.7.1 Greylisted: this sender is new here, please try again in a few minutes",
@@ -619,6 +638,8 @@ async fn cmd_rcpt(
         }
         Ok(Route::NoSuchUser) => {
             s.errors += 1;
+            let why = "no such user";
+            log_refused(ctx, s, &from, &to, DeliveryStatus::Rejected, why).await;
             send(conn, "550 5.1.1 No such user here").await
         }
         Ok(Route::Remote) if s.mode.is_submission() && s.auth.is_some() => {
@@ -633,6 +654,8 @@ async fn cmd_rcpt(
                 .unwrap_or(None);
             if let Some(hit) = hit {
                 info!(session = s.id, "sending limit: {hit}");
+                let why = hit.to_string();
+                log_refused(ctx, s, &from, &to, DeliveryStatus::Deferred, &why).await;
                 return send(conn, &format!("451 4.7.1 {}", capitalize(&hit.to_string()))).await;
             }
             s.rcpts = rcpts;
@@ -640,6 +663,8 @@ async fn cmd_rcpt(
         }
         Ok(Route::Remote) => {
             s.errors += 1;
+            let why = "relay access denied";
+            log_refused(ctx, s, &from, &to, DeliveryStatus::Rejected, why).await;
             send(conn, "554 5.7.1 Relay access denied").await
         }
     }
@@ -720,6 +745,47 @@ pub fn greylist_key(ip: IpAddr, sender: &str, rcpt: &str) -> String {
         None => sender,
     };
     format!("{net}|{sender}|{}", rcpt.trim().to_ascii_lowercase())
+}
+
+/// Writes refused recipients to the delivery log.
+async fn log_refused(
+    ctx: &SmtpContext,
+    s: &Session,
+    mail_from: &str,
+    rcpts: &[Recipient],
+    status: DeliveryStatus,
+    why: &str,
+) {
+    let signed_in = s.auth.is_some();
+    let server = s.peer.ip().to_string();
+    let (mail_from, rcpts, why) = (mail_from.to_owned(), rcpts.to_vec(), why.to_owned());
+    ctx.store
+        .run(move |st| {
+            for r in &rcpts {
+                let recipient = match r {
+                    Recipient::Local(id) | Recipient::Tagged(id, ..) => {
+                        st.account_address(*id).unwrap_or_default()
+                    }
+                    Recipient::Remote(a) => a.clone(),
+                };
+                let direction = if !signed_in {
+                    Direction::In
+                } else if st.is_local_domain(domain_of(&recipient)).unwrap_or(false) {
+                    Direction::Local
+                } else {
+                    Direction::Out
+                };
+                st.log_delivery(&LoggedDelivery {
+                    direction,
+                    status,
+                    sender: &mail_from,
+                    recipient: &recipient,
+                    server: &server,
+                    detail: &why,
+                });
+            }
+        })
+        .await;
 }
 
 fn capitalize(s: &str) -> String {
@@ -815,6 +881,8 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
     let rcpts = std::mem::take(&mut s.rcpts);
     s.reset_transaction();
     if too_big {
+        let why = "the message is too big";
+        log_refused(ctx, s, &mail_from, &rcpts, DeliveryStatus::Rejected, why).await;
         return send(conn, "552 5.3.4 Message too big").await;
     }
     if let Some(av) = &ctx.antivirus {
@@ -823,6 +891,8 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
             Ok(Scan::Clean) => {}
             Ok(Scan::Infected(name)) => {
                 warn!(session = s.id, peer = %s.peer, from = %mail_from, virus = %name, "refused a message with a virus");
+                let why = format!("a virus ({name})");
+                log_refused(ctx, s, &mail_from, &rcpts, DeliveryStatus::Rejected, &why).await;
                 return send(
                     conn,
                     &format!("554 5.7.1 Refused: the message carries a virus ({name})"),
@@ -831,6 +901,8 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
             }
             Err(e) if av.retry_on_error => {
                 warn!(session = s.id, "virus scan failed, asking to retry: {e}");
+                let why = "the virus scanner couldn't be reached";
+                log_refused(ctx, s, &mail_from, &rcpts, DeliveryStatus::Deferred, why).await;
                 return send(
                     conn,
                     "451 4.3.0 The message couldn't be scanned for viruses, try again later",
@@ -887,6 +959,15 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
                     && allowed_by_a_recipient(ctx, &rcpts, &verdict.sender).await;
                 if !allowed {
                     info!(session, from = %mail_from, "refused: {}", reject.text);
+                    // Only a spam verdict gives way to an allow list.
+                    let action = if reject.allow_list_overrides {
+                        "refused"
+                    } else {
+                        "refused_dmarc"
+                    };
+                    rexmail_metrics::SPAM.add([action], rcpts.len());
+                    let status = DeliveryStatus::Rejected;
+                    log_refused(ctx, s, &mail_from, &rcpts, status, &reject.text).await;
                     return send(conn, &reject.reply()).await;
                 }
             }
@@ -906,6 +987,11 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
         _ => body,
     };
     let delivery = ctx.delivery.clone();
+    let source = Source {
+        account,
+        peer: Some(s.peer.ip()),
+    };
+    let (from, to) = (mail_from.clone(), rcpts.clone());
     let res = ctx
         .store
         .run(move |st| {
@@ -928,7 +1014,7 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
                 &body,
                 sign_as.as_deref(),
                 spam_check.as_ref(),
-                account,
+                source,
             )?;
             if let Some(id) = account {
                 st.record_send(id, remote)?;
@@ -947,6 +1033,8 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
             send(conn, "250 2.0.0 OK: message accepted").await
         }
         Err(SubmitError::FromNotAllowed) => {
+            let why = "the From header shows an address the account may not send as";
+            log_refused(ctx, s, &from, &to, DeliveryStatus::Rejected, why).await;
             send(
                 conn,
                 "550 5.7.1 The From header must show an address you may send as",
@@ -955,10 +1043,14 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
         }
         Err(SubmitError::SendLimit(hit)) => {
             info!(session, "sending limit: {hit}");
+            let why = hit.to_string();
+            log_refused(ctx, s, &from, &to, DeliveryStatus::Deferred, &why).await;
             send(conn, &format!("451 4.7.1 {}", capitalize(&hit.to_string()))).await
         }
         Err(e) => {
             warn!(session, "delivery failed: {e}");
+            let why = "temporary server error";
+            log_refused(ctx, s, &from, &to, DeliveryStatus::Deferred, why).await;
             send(conn, "451 4.3.0 Temporary server error, try again later").await
         }
     }

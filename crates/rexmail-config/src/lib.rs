@@ -33,6 +33,8 @@ pub struct Config {
     pub web: WebConfig,
     #[serde(default)]
     pub filter: FilterConfig,
+    #[serde(default)]
+    pub logs: LogsConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +71,11 @@ pub struct ListenConfig {
     /// Plain HTTP, which only sends browsers on to HTTPS (port 80).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<SocketAddr>,
+    /// Health check and Prometheus metrics over plain HTTP, without a
+    /// login. Off by default; keep it on an address only your monitoring
+    /// can reach, such as `127.0.0.1:9464`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<SocketAddr>,
 }
 
 impl Default for ListenConfig {
@@ -82,6 +89,7 @@ impl Default for ListenConfig {
             managesieve: Some(([0, 0, 0, 0], 4190).into()),
             https: Some(([0, 0, 0, 0], 443).into()),
             http: Some(([0, 0, 0, 0], 80).into()),
+            metrics: None,
         }
     }
 }
@@ -243,6 +251,43 @@ impl Default for FilterConfig {
             antivirus: AntivirusConfig::default(),
         }
     }
+}
+
+/// How many days the logs in the panel are kept. 0 keeps them for good.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogsConfig {
+    /// Deliveries: mail sent, received, put off and refused.
+    #[serde(default = "default_delivery_days")]
+    pub delivery_days: u32,
+    /// Sign-ins, the failed ones too.
+    #[serde(default = "default_login_days")]
+    pub login_days: u32,
+    /// Changes made in the panel or from the command line.
+    #[serde(default = "default_audit_days")]
+    pub audit_days: u32,
+}
+
+impl Default for LogsConfig {
+    fn default() -> Self {
+        Self {
+            delivery_days: default_delivery_days(),
+            login_days: default_login_days(),
+            audit_days: default_audit_days(),
+        }
+    }
+}
+
+fn default_delivery_days() -> u32 {
+    30
+}
+
+fn default_login_days() -> u32 {
+    90
+}
+
+fn default_audit_days() -> u32 {
+    365
 }
 
 fn default_reject_score() -> f64 {
@@ -528,6 +573,27 @@ mod tests {
         let cfg = Config::from_toml("[server]\nhostname = \"mail.example.com\"\n").unwrap();
         let again = Config::from_toml(&cfg.to_toml()).unwrap();
         assert_eq!(again.server.hostname, "mail.example.com");
+    }
+
+    #[test]
+    fn logs_and_metrics() {
+        let base = "[server]\nhostname = \"mail.example.com\"\n";
+        let cfg = Config::from_toml(base).unwrap();
+        assert_eq!(
+            (cfg.logs.delivery_days, cfg.logs.login_days),
+            (30, 90),
+            "kept for a limited time unless told otherwise"
+        );
+        assert_eq!(cfg.logs.audit_days, 365);
+        assert!(cfg.listen.metrics.is_none());
+        let cfg = Config::from_toml(&format!(
+            "{base}[listen]\nmetrics = \"127.0.0.1:9464\"\n[logs]\ndelivery_days = 7\naudit_days = 0\n"
+        ))
+        .unwrap();
+        assert_eq!(cfg.listen.metrics.unwrap().port(), 9464);
+        assert_eq!((cfg.logs.delivery_days, cfg.logs.audit_days), (7, 0));
+        assert_eq!(cfg.logs.login_days, 90);
+        assert!(Config::from_toml(&format!("{base}[logs]\nlogin_days = -1\n")).is_err());
     }
 
     #[test]

@@ -33,6 +33,14 @@ impl BlobStore {
         Ok(self.root.join(&id[..2]).join(&id[2..]))
     }
 
+    /// Tries writing a small file, to notice a full or read-only disk.
+    pub fn check(&self) -> io::Result<()> {
+        let probe = tempfile_in(&self.root.join("tmp"))?;
+        let written = fs::write(&probe, [0u8; 4096]);
+        let removed = fs::remove_file(&probe);
+        written.and(removed)
+    }
+
     /// Stores `data` and returns its id. Writing the same data twice is cheap.
     pub fn put(&self, data: &[u8]) -> io::Result<BlobId> {
         let id = hex::encode(Sha256::digest(data));

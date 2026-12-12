@@ -23,6 +23,8 @@ pub const NOT_EXPORTED: &[&str] = &[
     "greylist",
     "bayes_tokens",
     "audit_log",
+    "delivery_log",
+    "login_log",
     "settings",
     "relay_hosts",
 ];

@@ -14,6 +14,9 @@ imaps = "0.0.0.0:993"
 managesieve = "0.0.0.0:4190"  # filter scripts from mail apps (STARTTLS)
 https = "0.0.0.0:443"       # web panel and webmail
 http = "0.0.0.0:80"          # only sends browsers on to https
+# Health check (/healthz) and Prometheus metrics (/metrics) over plain HTTP,
+# without a login: keep it where only your monitoring can reach it.
+# metrics = "127.0.0.1:9464"
 
 [tls]
 # Certificates from Let's Encrypt, renewed by themselves. Turn this on with
@@ -29,3 +32,9 @@ max_message_size = 52428800  # 50 MiB
 max_recipients = 100
 auth_failures_per_ip = 10
 auth_block_seconds = 900
+
+[logs]
+# Days the logs in the panel are kept; 0 keeps them for good.
+delivery_days = 30  # mail sent, received, put off and refused
+login_days = 90     # sign-ins, the failed ones too
+audit_days = 365    # changes made by admins

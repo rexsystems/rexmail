@@ -247,7 +247,7 @@ impl Store {
         put(SETTING_SEND_PER_DAY, per_day)
     }
 
-    fn account_address(&self, account_id: i64) -> Result<String> {
+    pub fn account_address(&self, account_id: i64) -> Result<String> {
         self.conn()
             .query_row(
                 "SELECT address FROM accounts WHERE id = ?1",

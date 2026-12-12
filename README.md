@@ -49,6 +49,8 @@ options. rexmail aims for:
 | CalDAV and CardDAV (RFC 4791, 6352, 6578, 6638) | ✅ Calendars, task lists and address books on the panel's HTTPS port, found through `/.well-known/caldav` and `/.well-known/carddav`; queries with time ranges, recurrence (every RRULE part, overrides, expansion) and time zones, multiget, `sync-collection`, free-busy, vCard 3 and 4; invitations, replies and cancellations between accounts and by iMIP email to others; sharing with other accounts, read only or with changes, from the panel; works with Apple Calendar and Contacts, Thunderbird and DAVx⁵ with an app password |
 | IMAP import and sync | ✅ Per-account jobs that copy mail from another IMAP server once or on an interval: TLS or STARTTLS with checked or pinned certificates, password or app password (stored encrypted), special folders mapped by attribute or name, include/exclude patterns and folder rules, no duplicates, resumes where it stopped, follows flags and (if asked) deletions, age/size/rate limits, progress and logs; in the panel (people for themselves, admins for anyone) and with `rexmail sync` |
 | Backup and restore | ✅ Encrypted archives (Argon2id + AES-256-GCM, every byte authenticated) of the whole server (databases, mail, keys, settings, config) or of single domains and mailboxes; scheduled whole-server backups are incremental between full ones; to a local folder or any S3-compatible bucket, with retention; checks; mailboxes and domains restored into a running server (new, replace or merge), also from whole-server backups; a whole server restored on a new machine with `rexmail backup restore-server` |
+| Logs | ✅ Deliveries (sent, received, deferred, rejected, quarantined) and sign-ins (the failed ones too, for the panel and every mail protocol) in the panel, with search and filters; kept for a set number of days (`[logs]`: 30 for deliveries, 90 for sign-ins, 365 for admin activity) |
+| Health and metrics | ✅ `/healthz` on the panel's address; Prometheus metrics for the queue, deliveries, connections, sign-ins and spam at `/api/metrics` with an API key, or on a separate private listener |
 
 ## Quick start
 
@@ -93,6 +95,27 @@ docker run -d --network host -v rexmail:/data rexmail serve
 The image runs as a non-root user; to bind ports below 1024 give it
 `--cap-add NET_BIND_SERVICE` or set `net.ipv4.ip_unprivileged_port_start`.
 
+## Monitoring
+
+`https://mail.example.com/healthz` answers 200 while the database answers and
+messages can be written to disk, and 503 otherwise. Prometheus can read the
+metrics from the panel's address with an API key that has the read scope:
+
+```yaml
+scrape_configs:
+  - job_name: rexmail
+    scheme: https
+    metrics_path: /api/metrics
+    authorization:
+      credentials_file: /etc/prometheus/rexmail.key
+    static_configs:
+      - targets: ["mail.example.com"]
+```
+
+Or set `metrics = "127.0.0.1:9464"` under `[listen]` for plain HTTP without a
+login (`/metrics` and `/healthz`), on an address only your monitoring can
+reach.
+
 ## Layout
 
 | Crate | What it does |
@@ -112,6 +135,7 @@ The image runs as a non-root user; to bind ports below 1024 give it
 | `rexmail-rules` | Forwarding, the away reply and Sieve scripts, turned into a plan for each incoming message |
 | `rexmail-managesieve` | The ManageSieve server for editing scripts from mail apps |
 | `rexmail-delivery` | One path for new mail from SMTP and webmail: From checks, DKIM signing, local delivery and queueing |
+| `rexmail-metrics` | Counters for connections, deliveries, sign-ins and spam, in the Prometheus text format |
 | `rexmail-web` | The web panel and webmail: HTTPS server, API and sessions |
 | `rexmail-dav` | CalDAV and CardDAV: WebDAV methods, iCalendar and vCard, recurrence, time zones, scheduling, sharing (its own `dav.db`) |
 | `rexmail-sync` | IMAP import and sync jobs: its own IMAP client, folder mapping, scheduler |

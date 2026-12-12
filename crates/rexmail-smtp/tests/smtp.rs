@@ -62,6 +62,18 @@ fn env_with(filter: Option<Arc<rexmail_filter::Filter>>) -> Env {
     }
 }
 
+/// The delivery log, newest first: direction, status, recipient, detail.
+fn logged(store: &Store) -> Vec<(String, String, String, String)> {
+    let all = store.deliveries(&Default::default()).unwrap();
+    all.into_iter()
+        .map(|e| (e.direction, e.status, e.recipient, e.detail))
+        .collect()
+}
+
+fn entry(d: &str, s: &str, to: &str, why: &str) -> (String, String, String, String) {
+    (d.into(), s.into(), to.into(), why.into())
+}
+
 async fn start(ctx: Arc<SmtpContext>, mode: Mode) -> std::net::SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -363,6 +375,15 @@ async fn spam_goes_to_junk_or_quarantine_by_score() {
     );
     let inbox = e.store.mailbox(alice.id, "INBOX").unwrap().unwrap();
     assert_eq!(e.store.messages(inbox.id).unwrap().len(), 1);
+
+    let log = logged(&e.store);
+    let to = "alice@example.com";
+    assert_eq!(log[0], entry("in", "delivered", to, "filed in INBOX"));
+    assert_eq!((log[1].1.as_str(), log[1].2.as_str()), ("held", to));
+    assert!(log[1].3.starts_with("spam score"), "{log:?}");
+    assert_eq!(log[2], entry("in", "delivered", to, "filed in Junk"));
+    assert!(rexmail_metrics::SPAM.get(["junk"]) >= 1);
+    assert!(rexmail_metrics::SPAM.get(["quarantine"]) >= 1);
 }
 
 #[tokio::test]
@@ -384,6 +405,17 @@ async fn very_spammy_mail_is_refused_unless_allowed() {
     let addr = start(e.ctx.clone(), Mode::Inbound).await;
     let r = send_inbound(addr, "win@example.net", VIRUS_LIKE).await;
     assert!(r.starts_with("550 5.7.1"), "{r}");
+    let e1 = &e.store.deliveries(&Default::default()).unwrap()[0];
+    assert_eq!(
+        (e1.status.as_str(), e1.direction.as_str()),
+        ("rejected", "in")
+    );
+    assert_eq!(
+        (e1.sender.as_str(), e1.server.as_str()),
+        ("win@example.net", "127.0.0.1")
+    );
+    assert!(e1.detail.contains("looks like spam"), "{e1:?}");
+    assert!(rexmail_metrics::SPAM.get(["refused"]) >= 1);
 
     let alice = e
         .store
@@ -727,6 +759,55 @@ async fn sending_limits_hold_back_signed_in_users() {
         .unwrap()
         .unwrap();
     assert_eq!(e.store.usage(alice.id).unwrap().sent_hour, 2);
+
+    let log = logged(&e.store);
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(log[0].2, "d@remote.example");
+    assert_eq!((log[0].0.as_str(), log[0].1.as_str()), ("out", "deferred"));
+    assert!(log[0].3.contains("per hour"), "{log:?}");
+    let filed = entry("local", "delivered", "bob@example.com", "filed in INBOX");
+    assert_eq!(log[1], filed);
+}
+
+#[tokio::test]
+async fn refused_recipients_are_logged() {
+    let e = env();
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO sender.example.org").await;
+    c.cmd("MAIL FROM:<carol@example.org>").await;
+    for (to, code) in [
+        ("nobody@example.com", "550"),
+        ("x@elsewhere.example", "554"),
+    ] {
+        let r = c.cmd(&format!("RCPT TO:<{to}>")).await;
+        assert!(r.starts_with(code), "{r}");
+    }
+    c.cmd("RCPT TO:<hello@example.com>").await;
+    c.cmd("DATA").await;
+    let big = format!("Subject: big\r\n\r\n{}\r\n.", "x".repeat(20_000));
+    assert!(c.cmd(&big).await.starts_with("552"));
+    assert_eq!(
+        logged(&e.store),
+        [
+            entry(
+                "in",
+                "rejected",
+                "alice@example.com",
+                "the message is too big"
+            ),
+            entry(
+                "in",
+                "rejected",
+                "x@elsewhere.example",
+                "relay access denied"
+            ),
+            entry("in", "rejected", "nobody@example.com", "no such user"),
+        ]
+    );
 }
 
 #[tokio::test]
