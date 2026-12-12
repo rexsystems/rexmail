@@ -1,0 +1,37 @@
+[package]
+name = "rexmail-dav"
+description = "CalDAV and CardDAV for rexmail: calendars, tasks and contacts over WebDAV"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+base64 = "0.23.1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4.4"
+hex = "0.4.3"
+jiff = { version = "1.1.1", features = ["tzdb-bundle-always"] }
+percent-encoding = "2.3.2"
+quick-xml = "0.42.0"
+rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
+rexmail-delivery = { version = "0.1.0", path = "../rexmail-delivery" }
+rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["full"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tempfile = "3.27.0"
+tower = { version = "0.5", features = ["util"] }
