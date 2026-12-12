@@ -17,6 +17,7 @@ import { MailPage } from "@/pages/mail";
 import { OverviewPage } from "@/pages/overview";
 import { RelaysPage } from "@/pages/relays";
 import { SecurityPage } from "@/pages/security";
+import { QuarantinePage, SpamAdminPage, SpamPage } from "@/pages/spam";
 
 export function App() {
   const { data: me, isLoading, isError, error } = useMe();
@@ -71,6 +72,7 @@ export function App() {
             <Route path="accounts" element={<AccountsPage />} />
             <Route path="aliases" element={<AliasesPage />} />
             <Route path="relays" element={<RelaysPage />} />
+            <Route path="spam/server" element={<SpamAdminPage />} />
             <Route path="audit" element={<AuditPage />} />
           </>
         )}
@@ -79,6 +81,8 @@ export function App() {
         <Route path="mail/:folder/:uid" element={<MailPage />} />
         <Route path="security" element={<SecurityPage />} />
         <Route path="api-keys" element={<ApiKeysPage />} />
+        <Route path="spam" element={<SpamPage />} />
+        <Route path="quarantine" element={<QuarantinePage />} />
         <Route path="*" element={<Navigate to={admin ? "/" : "/mail"} replace />} />
       </Route>
     </Routes>

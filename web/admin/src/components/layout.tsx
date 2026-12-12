@@ -20,6 +20,8 @@ import {
   UsersIcon,
   WaypointsIcon,
   KeyRoundIcon,
+  ShieldBanIcon,
+  ShieldXIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
@@ -51,6 +53,7 @@ const adminLinks = [
   { to: "/accounts", label: "Accounts", icon: UsersIcon },
   { to: "/aliases", label: "Aliases", icon: AtSignIcon },
   { to: "/relays", label: "Relay hosts", icon: WaypointsIcon },
+  { to: "/spam/server", label: "Spam and quarantine", icon: ShieldBanIcon },
   { to: "/audit", label: "Activity", icon: ActivityIcon },
 ];
 
@@ -278,6 +281,14 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
         >
           <KeyRoundIcon className="size-4 opacity-70" />
           API keys
+        </NavLink>
+        <NavLink to="/spam" end onClick={onNavigate} className={linkClass}>
+          <ShieldBanIcon className="size-4 opacity-70" />
+          Spam filter
+        </NavLink>
+        <NavLink to="/quarantine" onClick={onNavigate} className={linkClass}>
+          <ShieldXIcon className="size-4 opacity-70" />
+          Quarantine
         </NavLink>
       </nav>
       <div className="flex items-center gap-3 border-t border-sidebar-border px-4 py-3">
