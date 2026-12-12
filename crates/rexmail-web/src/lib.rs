@@ -358,6 +358,14 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             "/mail/mailboxes/{id}",
             patch(mail::rename_mailbox).delete(mail::delete_mailbox),
         )
+        .route(
+            "/mail/mailboxes/{id}/shares",
+            get(mail::folder_shares).put(mail::share_folder),
+        )
+        .route(
+            "/mail/mailboxes/{id}/shares/{address}",
+            delete(mail::unshare_folder),
+        )
         .route("/mail/mailboxes/{id}/messages", get(mail::messages))
         .route("/mail/mailboxes/{id}/messages/{uid}", get(mail::message))
         .route("/mail/mailboxes/{id}/messages/{uid}/raw", get(mail::raw))

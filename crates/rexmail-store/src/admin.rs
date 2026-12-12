@@ -71,6 +71,8 @@ const MIGRATIONS: &[&str] = &[
     crate::autoreply::MIGRATION,
     // 14: mail held to send later.
     crate::scheduled::MIGRATION,
+    // 15: folders shared with other accounts (IMAP ACL).
+    crate::sharing::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

@@ -41,6 +41,7 @@ import { toast } from "sonner";
 import { Logo } from "@/components/logo";
 import { Meter } from "@/components/meter";
 import { ComposeProvider, useCompose } from "@/components/mail/compose";
+import { ShareFolderSheet } from "@/components/mail/share-folder";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -159,6 +160,7 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const [dialog, setDialog] = useState<FolderDialog>(null);
+  const [sharing, setSharing] = useState<Folder | null>(null);
   const [name, setName] = useState("");
 
   const save = useMutation({
@@ -187,7 +189,9 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
   const waiting = scheduled.data?.scheduled.length ?? 0;
   const list = folders.data ?? [];
   const special = list.filter((f) => f.role);
-  const custom = list.filter((f) => !f.role);
+  const custom = list.filter((f) => !f.role && !f.owner);
+  const shared = list.filter((f) => f.owner);
+  const owners = [...new Set(shared.map((f) => f.owner!))];
   const row = (f: Folder) => {
     const Icon = f.role ? roleIcons[f.role] : FolderIcon;
     const count =
@@ -219,7 +223,7 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
             </span>
           )}
         </NavLink>
-        {!f.role && (
+        {!f.owner && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -231,20 +235,27 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
-              <DropdownMenuItem
-                onSelect={() => {
-                  setName(f.name);
-                  setDialog({ kind: "rename", folder: f });
-                }}
-              >
-                Rename
+              <DropdownMenuItem onSelect={() => setSharing(f)}>
+                Share
               </DropdownMenuItem>
-              <DropdownMenuItem
-                variant="destructive"
-                onSelect={() => setDialog({ kind: "delete", folder: f })}
-              >
-                Delete
-              </DropdownMenuItem>
+              {!f.role && (
+                <>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      setName(f.name);
+                      setDialog({ kind: "rename", folder: f });
+                    }}
+                  >
+                    Rename
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onSelect={() => setDialog({ kind: "delete", folder: f })}
+                  >
+                    Delete
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -286,7 +297,26 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
       {custom.length === 0 && (
         <p className="px-2 py-1 text-xs text-muted-foreground">None yet</p>
       )}
+      {owners.length > 0 && (
+        <>
+          <p className="px-2 pt-4 pb-1 text-xs font-medium text-muted-foreground">
+            Shared with me
+          </p>
+          {owners.map((o) => (
+            <div key={o}>
+              <p
+                className="truncate px-2 pt-1 pb-0.5 text-[11px] text-muted-foreground/80"
+                title={o}
+              >
+                {o}
+              </p>
+              {shared.filter((f) => f.owner === o).map(row)}
+            </div>
+          ))}
+        </>
+      )}
       <StorageUsage />
+      <ShareFolderSheet folder={sharing} onClose={() => setSharing(null)} />
 
       <AlertDialog
         open={dialog !== null}

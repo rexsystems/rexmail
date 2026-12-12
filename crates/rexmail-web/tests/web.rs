@@ -974,3 +974,172 @@ async fn webmail_sends_later_and_calls_it_off() {
     let (_, list) = call(&admin, &p, "GET", "/api/mail/scheduled", Value::Null).await;
     assert_eq!(list["scheduled"], json!([]));
 }
+
+#[tokio::test]
+async fn folders_are_shared_only_as_their_owner_allows() {
+    let p = start().await;
+    let admin = client();
+    assert_eq!(
+        login(&admin, &p, "admin@x.org", "admin password 1").await.0,
+        200
+    );
+    let (s, _) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/accounts",
+        json!({ "address": "ana@x.org", "password": "ana password 123", "role": "user" }),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let ana = client();
+    assert_eq!(
+        login(&ana, &p, "ana@x.org", "ana password 123").await.0,
+        200
+    );
+    // Something in the admin's inbox to share.
+    let (s, _) = call(
+        &ana,
+        &p,
+        "POST",
+        "/api/mail/send",
+        json!({ "to": ["admin@x.org"], "subject": "Factura", "text": "Atașată." }),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let (_, boxes) = call(&admin, &p, "GET", "/api/mail/mailboxes", Value::Null).await;
+    let inbox = boxes["mailboxes"][0]["id"].as_i64().unwrap();
+    let (_, mine) = call(&ana, &p, "GET", "/api/mail/mailboxes", Value::Null).await;
+    assert_eq!(mine["shared"], json!([]), "nothing shared at first");
+    let ana_inbox = mine["mailboxes"][0]["id"].as_i64().unwrap();
+    let list = format!("/api/mail/mailboxes/{inbox}/messages");
+    assert_eq!(call(&ana, &p, "GET", &list, Value::Null).await.0, 404);
+
+    // Ana can't share someone else's folder or give admin rights.
+    let shares = format!("/api/mail/mailboxes/{inbox}/shares");
+    let (s, _) = call(
+        &ana,
+        &p,
+        "PUT",
+        &shares,
+        json!({ "address": "ana@x.org", "rights": "lr" }),
+    )
+    .await;
+    assert_eq!(s, 404);
+    let (s, _) = call(
+        &admin,
+        &p,
+        "PUT",
+        &shares,
+        json!({ "address": "ana@x.org", "rights": "lra" }),
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, _) = call(
+        &admin,
+        &p,
+        "PUT",
+        &shares,
+        json!({ "address": "nobody@x.org", "rights": "lr" }),
+    )
+    .await;
+    assert_eq!(s, 400);
+
+    // Read only.
+    let (s, _) = call(
+        &admin,
+        &p,
+        "PUT",
+        &shares,
+        json!({ "address": "ana@x.org", "rights": "lr" }),
+    )
+    .await;
+    assert_eq!(s, 204);
+    let (_, v) = call(&admin, &p, "GET", &shares, Value::Null).await;
+    assert_eq!(
+        v["shares"],
+        json!([{ "address": "ana@x.org", "rights": "lr" }])
+    );
+    let (_, mine) = call(&ana, &p, "GET", "/api/mail/mailboxes", Value::Null).await;
+    assert_eq!(mine["shared"][0]["owner"], "admin@x.org");
+    assert_eq!(mine["shared"][0]["unread"], 1);
+    let (s, v) = call(&ana, &p, "GET", &list, Value::Null).await;
+    assert_eq!(s, 200);
+    let uid = v["messages"][0]["uid"].as_u64().unwrap();
+    let (s, _) = call(&ana, &p, "GET", &format!("{list}/{uid}"), Value::Null).await;
+    assert_eq!(s, 200);
+    let flags = json!({ "mailbox_id": inbox, "uids": [uid], "add": ["seen"] });
+    assert_eq!(
+        call(&ana, &p, "POST", "/api/mail/flags", flags.clone())
+            .await
+            .0,
+        403
+    );
+    let del = json!({ "mailbox_id": inbox, "uids": [uid] });
+    assert_eq!(
+        call(&ana, &p, "POST", "/api/mail/delete", del.clone())
+            .await
+            .0,
+        403
+    );
+    let mv = json!({ "mailbox_id": inbox, "uids": [uid], "to": ana_inbox });
+    assert_eq!(
+        call(&ana, &p, "POST", "/api/mail/move", mv.clone()).await.0,
+        403
+    );
+    // Sharing doesn't let her manage the folder or its shares.
+    assert_eq!(call(&ana, &p, "GET", &shares, Value::Null).await.0, 404);
+    let (s, _) = call(
+        &ana,
+        &p,
+        "DELETE",
+        &format!("/api/mail/mailboxes/{inbox}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(s, 404);
+
+    // With s she marks it read; with t and e she can delete for good.
+    call(
+        &admin,
+        &p,
+        "PUT",
+        &shares,
+        json!({ "address": "ana@x.org", "rights": "lrste" }),
+    )
+    .await;
+    assert_eq!(
+        call(&ana, &p, "POST", "/api/mail/flags", flags).await.0,
+        204
+    );
+    let (s, v) = call(&ana, &p, "POST", "/api/mail/delete", del).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["deleted_for_good"], true);
+    let (_, v) = call(&admin, &p, "GET", &list, Value::Null).await;
+    assert_eq!(v["total"], 0);
+
+    // Unsharing hides it again.
+    let (s, _) = call(
+        &admin,
+        &p,
+        "DELETE",
+        &format!("{shares}/ana@x.org"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(s, 204);
+    let (_, mine) = call(&ana, &p, "GET", "/api/mail/mailboxes", Value::Null).await;
+    assert_eq!(mine["shared"], json!([]));
+    assert_eq!(call(&ana, &p, "GET", &list, Value::Null).await.0, 404);
+
+    // "Shared" is kept for mail apps.
+    let (s, _) = call(
+        &ana,
+        &p,
+        "POST",
+        "/api/mail/mailboxes",
+        json!({ "name": "Shared" }),
+    )
+    .await;
+    assert_eq!(s, 400);
+}

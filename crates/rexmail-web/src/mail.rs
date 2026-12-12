@@ -65,6 +65,43 @@ pub(crate) fn own_mailbox(st: &Store, account_id: i64, id: i64) -> ApiResult<Mai
     }
 }
 
+/// A folder the signed-in account owns, or one shared with it that grants
+/// every right in `need` (RFC 4314 letters). Folders it can't see are
+/// 404; ones it sees but may not do this in are 403.
+pub(crate) fn mailbox_with(st: &Store, account_id: i64, id: i64, need: &str) -> ApiResult<Mailbox> {
+    let rights = st.rights_on(account_id, id)?.unwrap_or_default();
+    if !rights.contains('r') {
+        return Err(ApiError::not_found("folder"));
+    }
+    if need.chars().any(|r| !rights.contains(r)) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "the owner of this folder hasn't allowed that",
+        ));
+    }
+    st.mailbox_by_id(id)?
+        .ok_or_else(|| ApiError::not_found("folder"))
+}
+
+/// The rights a flag change needs: `s` for \Seen, `t` for \Deleted and
+/// `w` for the rest.
+fn rights_for_flags<'a>(flags: impl IntoIterator<Item = &'a str>) -> String {
+    let mut need = String::new();
+    for f in flags {
+        let r = if f.eq_ignore_ascii_case("\\Seen") {
+            's'
+        } else if f.eq_ignore_ascii_case("\\Deleted") {
+            't'
+        } else {
+            'w'
+        };
+        if !need.contains(r) {
+            need.push(r);
+        }
+    }
+    need
+}
+
 pub(crate) fn special_mailbox(st: &Store, account_id: i64, name: &str) -> ApiResult<Mailbox> {
     if let Some(m) = st.mailbox(account_id, name)? {
         return Ok(m);
@@ -345,7 +382,27 @@ pub async fn mailboxes(State(ctx): State<Arc<WebContext>>, user: User) -> ApiRes
             })
         })
         .collect();
-    Ok(Json(json!({ "mailboxes": out })))
+    let mut shared = Vec::new();
+    for sh in st.shared_with(account)? {
+        if !sh.rights.contains('r') {
+            continue;
+        }
+        let msgs = st.messages(sh.mailbox.id)?;
+        let unread = msgs
+            .iter()
+            .filter(|m| !has_flag(&m.flags, "\\Seen"))
+            .count();
+        shared.push(json!({
+            "id": sh.mailbox.id,
+            "name": sh.mailbox.name,
+            "role": null,
+            "total": msgs.len(),
+            "unread": unread,
+            "owner": sh.owner,
+            "rights": sh.rights,
+        }));
+    }
+    Ok(Json(json!({ "mailboxes": out, "shared": shared })))
 }
 
 #[derive(Deserialize)]
@@ -372,6 +429,11 @@ pub(crate) fn check_folder_name(name: &str) -> ApiResult<String> {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             format!("{name} already exists"),
+        ));
+    }
+    if name == "Shared" {
+        return Err(ApiError::bad_request(
+            "Shared is where mail apps show folders other people share with you",
         ));
     }
     Ok(name.to_owned())
@@ -415,6 +477,105 @@ pub async fn delete_mailbox(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// ---------------------------------------------------------------- sharing
+
+/// Who one of the signed-in account's folders is shared with.
+pub async fn folder_shares(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let account = user.info.id;
+    let shares = ctx
+        .store
+        .run(move |st| -> ApiResult<_> {
+            own_mailbox(st, account, id)?;
+            Ok(st.mailbox_acl(id)?)
+        })
+        .await?;
+    let list: Vec<Value> = shares
+        .iter()
+        .map(|s| json!({ "address": s.address, "rights": s.rights }))
+        .collect();
+    Ok(Json(json!({
+        "shares": list,
+        "grantable": rexmail_store::GRANTABLE_RIGHTS,
+        "max": rexmail_store::MAX_SHARES_PER_FOLDER,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShareBody {
+    address: String,
+    rights: String,
+}
+
+/// Shares a folder with another account here, or changes what they may
+/// do; empty rights stop sharing it with them.
+pub async fn share_folder(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path(id): Path<i64>,
+    Json(body): Json<ShareBody>,
+) -> ApiResult<StatusCode> {
+    let account = user.info.id;
+    let address = normalize_address(&body.address)
+        .map_err(|_| ApiError::bad_request(format!("{} is not an email address", body.address)))?;
+    let rights = body.rights.clone();
+    let who = address.clone();
+    let name = ctx
+        .store
+        .run(move |st| -> ApiResult<String> {
+            let m = own_mailbox(st, account, id)?;
+            if st.account_by_address(&who)?.is_none() {
+                return Err(ApiError::bad_request(format!(
+                    "{who} has no mailbox on this server"
+                )));
+            }
+            st.share_mailbox(account, &m.name, &who, &rights)?;
+            Ok(m.name)
+        })
+        .await?;
+    let _ = ctx.store.audit(
+        &user.info.address,
+        if body.rights.is_empty() {
+            "mail.unshare"
+        } else {
+            "mail.share"
+        },
+        &format!("{name} with {address} ({})", body.rights),
+        &user.ip.to_string(),
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Stops sharing a folder with one person.
+pub async fn unshare_folder(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path((id, address)): Path<(i64, String)>,
+) -> ApiResult<StatusCode> {
+    let account = user.info.id;
+    let who = address.to_ascii_lowercase();
+    let w2 = who.clone();
+    let name = ctx
+        .store
+        .run(move |st| -> ApiResult<String> {
+            let m = own_mailbox(st, account, id)?;
+            st.share_mailbox(account, &m.name, &w2, "")?;
+            Ok(m.name)
+        })
+        .await?;
+    let _ = ctx.store.audit(
+        &user.info.address,
+        "mail.unshare",
+        &format!("{name} with {who}"),
+        &user.ip.to_string(),
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // ---------------------------------------------------------------- lists
 
 #[derive(Deserialize)]
@@ -450,7 +611,7 @@ pub async fn messages(
     let (total, page) = ctx
         .store
         .run(move |st| -> ApiResult<_> {
-            own_mailbox(st, account, id)?;
+            mailbox_with(st, account, id, "r")?;
             fill_summaries(st, id)?;
             Ok(st.list_messages(id, &filter, offset, limit)?)
         })
@@ -487,7 +648,7 @@ fn load(
     mailbox: i64,
     uid: u32,
 ) -> ApiResult<(rexmail_store::MessageMeta, Vec<u8>)> {
-    own_mailbox(st, account, mailbox)?;
+    mailbox_with(st, account, mailbox, "r")?;
     let meta = st
         .message_by_uid(mailbox, uid)?
         .ok_or_else(|| ApiError::not_found("message"))?;
@@ -745,9 +906,10 @@ pub async fn set_flags(
         .map(|f| flag_name(f))
         .collect::<ApiResult<Vec<_>>>()?;
     let account = user.info.id;
+    let need = rights_for_flags(add.iter().chain(remove.iter()).copied());
     ctx.store
         .run(move |st| -> ApiResult<()> {
-            own_mailbox(st, account, body.mailbox_id)?;
+            mailbox_with(st, account, body.mailbox_id, &need)?;
             let changes: Vec<(u32, Vec<String>)> = st
                 .messages(body.mailbox_id)?
                 .into_iter()
@@ -790,10 +952,32 @@ pub async fn move_messages(
     let moved = ctx
         .store
         .run(move |st| -> ApiResult<usize> {
-            own_mailbox(st, account, body.mailbox_id)?;
-            own_mailbox(st, account, body.to)?;
+            let from = mailbox_with(st, account, body.mailbox_id, "")?;
+            let to = mailbox_with(st, account, body.to, "")?;
             if body.to == body.mailbox_id {
                 return Ok(0);
+            }
+            // Moving out of a shared folder removes the mail there; moving
+            // into one adds to it.
+            if from.account_id != account {
+                mailbox_with(st, account, from.id, "te")?;
+            }
+            if to.account_id != account {
+                mailbox_with(st, account, to.id, "i")?;
+            }
+            if from.account_id != to.account_id {
+                let size: u64 = st
+                    .messages(from.id)?
+                    .iter()
+                    .filter(|m| body.uids.contains(&m.uid))
+                    .map(|m| u64::from(m.size))
+                    .sum();
+                if st.quota_check(to.account_id, size)?.is_some() {
+                    return Err(ApiError::new(
+                        StatusCode::INSUFFICIENT_STORAGE,
+                        "that folder has no room for these messages",
+                    ));
+                }
             }
             Ok(st
                 .move_messages(body.mailbox_id, &body.uids, body.to)?
@@ -820,9 +1004,15 @@ pub async fn delete_messages(
     let (n, gone) = ctx
         .store
         .run(move |st| -> ApiResult<(usize, bool)> {
-            let from = own_mailbox(st, account, body.mailbox_id)?;
+            let from = mailbox_with(st, account, body.mailbox_id, "")?;
+            // In a folder someone shares, deleting removes the mail there
+            // for good, if its owner allows that.
+            let shared = from.account_id != account;
+            if shared {
+                mailbox_with(st, account, from.id, "te")?;
+            }
             let trash = special_mailbox(st, account, "Trash")?;
-            if from.id != trash.id {
+            if !shared && from.id != trash.id {
                 return Ok((
                     st.move_messages(from.id, &body.uids, trash.id)?.len(),
                     false,
@@ -1172,7 +1362,7 @@ pub async fn send(
     if let Some(r) = &c.in_reply_to
         && let Ok(Some(m)) = ctx.store.message_by_uid(r.mailbox_id, r.uid)
         && !has_flag(&m.flags, "\\Answered")
-        && own_mailbox(&ctx.store, account, r.mailbox_id).is_ok()
+        && mailbox_with(&ctx.store, account, r.mailbox_id, "w").is_ok()
     {
         let mut f = m.flags;
         f.push("\\Answered".into());

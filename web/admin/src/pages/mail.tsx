@@ -36,7 +36,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
 import { bytes, dateTime } from "@/lib/format";
 import {
@@ -46,6 +50,7 @@ import {
   folderLabel,
   type ListItem,
   listDate,
+  may,
   type Page,
   type Person,
   personFull,
@@ -63,7 +68,13 @@ function initial(p: Person | undefined) {
   return s.slice(0, 1).toUpperCase();
 }
 
-function Avatar({ person, className }: { person: Person | undefined; className?: string }) {
+function Avatar({
+  person,
+  className,
+}: {
+  person: Person | undefined;
+  className?: string;
+}) {
   return (
     <span
       aria-hidden
@@ -93,7 +104,14 @@ function IconButton({
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={label}
+          aria-pressed={pressed}
+          onClick={onClick}
+          disabled={disabled}
+        >
           {children}
         </Button>
       </TooltipTrigger>
@@ -106,7 +124,9 @@ const PAGE = 50;
 
 function quote(m: FullMessage): string {
   const who = personLabel(m.from[0]) || "someone";
-  const body = (m.text ?? htmlToText(m.html ?? "")).replace(/\r\n/g, "\n").trimEnd();
+  const body = (m.text ?? htmlToText(m.html ?? ""))
+    .replace(/\r\n/g, "\n")
+    .trimEnd();
   const quoted = body
     .split("\n")
     .map((l) => (l.startsWith(">") ? `>${l}` : `> ${l}`))
@@ -117,11 +137,16 @@ function quote(m: FullMessage): string {
 function htmlToText(html: string): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
   doc.querySelectorAll("style,script").forEach((n) => n.remove());
-  return (doc.body.innerText || doc.body.textContent || "").replace(/\n{3,}/g, "\n\n");
+  return (doc.body.innerText || doc.body.textContent || "").replace(
+    /\n{3,}/g,
+    "\n\n",
+  );
 }
 
 function withPrefix(prefix: string, subject: string) {
-  return new RegExp(`^${prefix}:`, "i").test(subject.trim()) ? subject : `${prefix}: ${subject}`;
+  return new RegExp(`^${prefix}:`, "i").test(subject.trim())
+    ? subject
+    : `${prefix}: ${subject}`;
 }
 
 export function MailPage() {
@@ -135,7 +160,9 @@ export function MailPage() {
   const folder: Folder | undefined = useMemo(() => {
     const list = folders.data ?? [];
     const id = Number(params.folder);
-    return list.find((f) => f.id === id) ?? list.find((f) => f.role === "inbox");
+    return (
+      list.find((f) => f.id === id) ?? list.find((f) => f.role === "inbox")
+    );
   }, [folders.data, params.folder]);
   const uid = params.uid ? Number(params.uid) : null;
 
@@ -180,16 +207,29 @@ export function MailPage() {
   const message = useQuery({
     queryKey: ["mail", "message", folderId, uid],
     enabled: folderId !== undefined && uid !== null,
-    queryFn: () => api.get<FullMessage>(`/mail/mailboxes/${folderId}/messages/${uid}`),
+    queryFn: () =>
+      api.get<FullMessage>(`/mail/mailboxes/${folderId}/messages/${uid}`),
     staleTime: 60_000,
   });
 
-  const refresh = useCallback(() => client.invalidateQueries({ queryKey: ["mail"] }), [client]);
+  const refresh = useCallback(
+    () => client.invalidateQueries({ queryKey: ["mail"] }),
+    [client],
+  );
 
   const patchList = useCallback(
     (uids: number[], change: Partial<ListItem>) => {
-      client.setQueriesData<Page>({ queryKey: ["mail", "list", folderId] }, (old) =>
-        old ? { ...old, messages: old.messages.map((m) => (uids.includes(m.uid) ? { ...m, ...change } : m)) } : old,
+      client.setQueriesData<Page>(
+        { queryKey: ["mail", "list", folderId] },
+        (old) =>
+          old
+            ? {
+                ...old,
+                messages: old.messages.map((m) =>
+                  uids.includes(m.uid) ? { ...m, ...change } : m,
+                ),
+              }
+            : old,
       );
     },
     [client, folderId],
@@ -197,31 +237,48 @@ export function MailPage() {
 
   const flags = useMutation({
     mutationFn: (v: { uids: number[]; add?: string[]; remove?: string[] }) =>
-      api.post("/mail/flags", { mailbox_id: folderId, uids: v.uids, add: v.add ?? [], remove: v.remove ?? [] }),
+      api.post("/mail/flags", {
+        mailbox_id: folderId,
+        uids: v.uids,
+        add: v.add ?? [],
+        remove: v.remove ?? [],
+      }),
     onMutate: (v) => {
-      const change: Partial<Pick<ListItem, "seen" | "flagged" | "answered">> = {};
+      const change: Partial<Pick<ListItem, "seen" | "flagged" | "answered">> =
+        {};
       for (const f of v.add ?? []) change[f as "seen"] = true;
       for (const f of v.remove ?? []) change[f as "seen"] = false;
       patchList(v.uids, change);
-      client.setQueryData<FullMessage>(["mail", "message", folderId, uid], (old) =>
-        old && v.uids.includes(old.uid) ? { ...old, ...change } : old,
+      client.setQueryData<FullMessage>(
+        ["mail", "message", folderId, uid],
+        (old) =>
+          old && v.uids.includes(old.uid) ? { ...old, ...change } : old,
       );
     },
-    onSettled: () => client.invalidateQueries({ queryKey: ["mail", "folders"] }),
+    onSettled: () =>
+      client.invalidateQueries({ queryKey: ["mail", "folders"] }),
     onError: (e) => toast.error(e.message),
   });
 
   // Opening a message marks it read.
   const opened = message.data;
   useEffect(() => {
-    if (opened && !opened.seen && opened.mailbox_id === folderId) {
+    if (
+      opened &&
+      !opened.seen &&
+      opened.mailbox_id === folderId &&
+      may(folder, "s")
+    ) {
       flags.mutate({ uids: [opened.uid], add: ["seen"] });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opened?.uid, opened?.mailbox_id]);
 
   const goTo = useCallback(
-    (next: number | null) => navigate(next === null ? `/mail/${folderId}` : `/mail/${folderId}/${next}`),
+    (next: number | null) =>
+      navigate(
+        next === null ? `/mail/${folderId}` : `/mail/${folderId}/${next}`,
+      ),
     [navigate, folderId],
   );
 
@@ -239,9 +296,15 @@ export function MailPage() {
 
   const move = useMutation({
     mutationFn: (v: { uids: number[]; to: number; label: string }) =>
-      api.post<{ moved: number }>("/mail/move", { mailbox_id: folderId, uids: v.uids, to: v.to }),
+      api.post<{ moved: number }>("/mail/move", {
+        mailbox_id: folderId,
+        uids: v.uids,
+        to: v.to,
+      }),
     onSuccess: (r, v) => {
-      toast(`${r.moved === 1 ? "Message" : `${r.moved} messages`} moved to ${v.label}`);
+      toast(
+        `${r.moved === 1 ? "Message" : `${r.moved} messages`} moved to ${v.label}`,
+      );
       setSelected(new Set());
       const next = neighbour(v.uids);
       if (next !== uid) goTo(next);
@@ -252,7 +315,10 @@ export function MailPage() {
 
   const remove = useMutation({
     mutationFn: (uids: number[]) =>
-      api.post<{ count: number; deleted_for_good: boolean }>("/mail/delete", { mailbox_id: folderId, uids }),
+      api.post<{ count: number; deleted_for_good: boolean }>("/mail/delete", {
+        mailbox_id: folderId,
+        uids,
+      }),
     onSuccess: (r, uids) => {
       const what = r.count === 1 ? "Message" : `${r.count} messages`;
       toast(r.deleted_for_good ? `${what} deleted` : `${what} moved to Trash`);
@@ -264,10 +330,17 @@ export function MailPage() {
     onError: (e) => toast.error(e.message),
   });
 
-  const byRole = useCallback((role: string) => folders.data?.find((f) => f.role === role), [folders.data]);
+  const byRole = useCallback(
+    (role: string) => folders.data?.find((f) => f.role === role),
+    [folders.data],
+  );
   const archive = byRole("archive");
   const junk = byRole("junk");
-  const own = useMemo(() => new Set((identities.data?.addresses ?? []).map((a) => a.toLowerCase())), [identities.data]);
+  const own = useMemo(
+    () =>
+      new Set((identities.data?.addresses ?? []).map((a) => a.toLowerCase())),
+    [identities.data],
+  );
 
   const reply = useCallback(
     (m: FullMessage, all: boolean) => {
@@ -312,7 +385,11 @@ export function MailPage() {
       compose.open({
         subject: withPrefix("Fwd", m.subject),
         text: head,
-        forwardFrom: { mailbox_id: m.mailbox_id, uid: m.uid, count: m.attachments.length },
+        forwardFrom: {
+          mailbox_id: m.mailbox_id,
+          uid: m.uid,
+          count: m.attachments.length,
+        },
       });
     },
     [compose],
@@ -340,7 +417,12 @@ export function MailPage() {
     function onKey(e: KeyboardEvent) {
       const t = e.target as HTMLElement | null;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      if (
+        t &&
+        (t.isContentEditable ||
+          ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))
+      )
+        return;
       if (document.querySelector("[role=dialog]")) return;
       const i = items.findIndex((m) => m.uid === uid);
       const m = message.data;
@@ -352,7 +434,8 @@ export function MailPage() {
           if (items.length) goTo(items[Math.max(i - 1, 0)].uid);
           break;
         case "e":
-          if (uid !== null && archive && folderId !== archive.id) move.mutate({ uids: [uid], to: archive.id, label: "Archive" });
+          if (uid !== null && archive && folderId !== archive.id)
+            move.mutate({ uids: [uid], to: archive.id, label: "Archive" });
           break;
         case "#":
         case "Delete":
@@ -384,7 +467,19 @@ export function MailPage() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [items, uid, message.data, archive, folderId, goTo, move, remove, reply, forward, compose]);
+  }, [
+    items,
+    uid,
+    message.data,
+    archive,
+    folderId,
+    goTo,
+    move,
+    remove,
+    reply,
+    forward,
+    compose,
+  ]);
 
   if (folders.isLoading || !folder) {
     return (
@@ -398,15 +493,27 @@ export function MailPage() {
 
   const selecting = selected.size > 0;
   const selectedUids = [...selected];
-  const otherFolders = (folders.data ?? []).filter((f) => f.id !== folder.id);
+  const otherFolders = (folders.data ?? []).filter(
+    (f) => f.id !== folder.id && may(f, "i"),
+  );
+  // In a folder someone shares, moving and deleting need their leave.
+  const canRemove = may(folder, "t") && may(folder, "e");
+  const canMarkRead = may(folder, "s");
 
   const moveMenu = (uids: number[], trigger: React.ReactNode) => (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-48">
-        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Move to</DropdownMenuLabel>
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+          Move to
+        </DropdownMenuLabel>
         {otherFolders.map((f) => (
-          <DropdownMenuItem key={f.id} onSelect={() => move.mutate({ uids, to: f.id, label: folderLabel(f) })}>
+          <DropdownMenuItem
+            key={f.id}
+            onSelect={() =>
+              move.mutate({ uids, to: f.id, label: folderLabel(f) })
+            }
+          >
             {folderLabel(f)}
           </DropdownMenuItem>
         ))}
@@ -419,15 +526,27 @@ export function MailPage() {
       {/* The list */}
       <section
         aria-label={`${folderLabel(folder)} messages`}
-        className={cn("flex min-h-0 flex-col border-r", uid !== null && "hidden lg:flex")}
+        className={cn(
+          "flex min-h-0 flex-col border-r",
+          uid !== null && "hidden lg:flex",
+        )}
       >
         <div className="space-y-3 border-b px-4 pt-4 pb-3">
           <div className="flex items-baseline gap-3">
-            <h1 className="text-lg font-semibold tracking-tight">{folderLabel(folder)}</h1>
+            <h1 className="text-lg font-semibold tracking-tight">
+              {folderLabel(folder)}
+            </h1>
             <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-              {folder.unread > 0 ? `${folder.unread} unread of ${folder.total}` : `${folder.total} messages`}
+              {folder.unread > 0
+                ? `${folder.unread} unread of ${folder.total}`
+                : `${folder.total} messages`}
             </span>
-            <Button size="icon-sm" className="self-center lg:hidden" aria-label="Write" onClick={() => compose.open()}>
+            <Button
+              size="icon-sm"
+              className="self-center lg:hidden"
+              aria-label="Write"
+              onClick={() => compose.open()}
+            >
               <PencilIcon />
             </Button>
           </div>
@@ -454,33 +573,77 @@ export function MailPage() {
           </div>
           {selecting ? (
             <div className="flex h-8 items-center gap-1">
-              <Button variant="ghost" size="icon-sm" aria-label="Clear selection" onClick={() => setSelected(new Set())}>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Clear selection"
+                onClick={() => setSelected(new Set())}
+              >
                 <XIcon />
               </Button>
-              <span className="mr-auto text-sm font-medium">{selected.size} selected</span>
-              <IconButton label="Mark as read" onClick={() => flags.mutate({ uids: selectedUids, add: ["seen"] })}>
-                <MailOpenIcon />
-              </IconButton>
-              <IconButton label="Mark as unread" onClick={() => flags.mutate({ uids: selectedUids, remove: ["seen"] })}>
-                <MailIcon />
-              </IconButton>
-              {archive && folder.id !== archive.id && (
-                <IconButton label="Archive" onClick={() => move.mutate({ uids: selectedUids, to: archive.id, label: "Archive" })}>
+              <span className="mr-auto text-sm font-medium">
+                {selected.size} selected
+              </span>
+              {canMarkRead && (
+                <>
+                  <IconButton
+                    label="Mark as read"
+                    onClick={() =>
+                      flags.mutate({ uids: selectedUids, add: ["seen"] })
+                    }
+                  >
+                    <MailOpenIcon />
+                  </IconButton>
+                  <IconButton
+                    label="Mark as unread"
+                    onClick={() =>
+                      flags.mutate({ uids: selectedUids, remove: ["seen"] })
+                    }
+                  >
+                    <MailIcon />
+                  </IconButton>
+                </>
+              )}
+              {canRemove && archive && folder.id !== archive.id && (
+                <IconButton
+                  label="Archive"
+                  onClick={() =>
+                    move.mutate({
+                      uids: selectedUids,
+                      to: archive.id,
+                      label: "Archive",
+                    })
+                  }
+                >
                   <ArchiveIcon />
                 </IconButton>
               )}
-              {moveMenu(
-                selectedUids,
-                <Button variant="ghost" size="icon-sm" aria-label="Move to">
-                  <FolderInputIcon />
-                </Button>,
+              {canRemove &&
+                moveMenu(
+                  selectedUids,
+                  <Button variant="ghost" size="icon-sm" aria-label="Move to">
+                    <FolderInputIcon />
+                  </Button>,
+                )}
+              {canRemove && (
+                <IconButton
+                  label={
+                    folder.role === "trash" || folder.owner
+                      ? "Delete for good"
+                      : "Delete"
+                  }
+                  onClick={() => remove.mutate(selectedUids)}
+                >
+                  <Trash2Icon />
+                </IconButton>
               )}
-              <IconButton label={folder.role === "trash" ? "Delete for good" : "Delete"} onClick={() => remove.mutate(selectedUids)}>
-                <Trash2Icon />
-              </IconButton>
             </div>
           ) : (
-            <div className="flex h-8 items-center gap-1" role="tablist" aria-label="Show">
+            <div
+              className="flex h-8 items-center gap-1"
+              role="tablist"
+              aria-label="Show"
+            >
               {(["all", "unread", "flagged"] as const).map((f) => (
                 <button
                   key={f}
@@ -512,10 +675,18 @@ export function MailPage() {
           ) : items.length === 0 ? (
             <div className="px-6 py-16 text-center">
               <p className="text-sm font-medium">
-                {query ? "Nothing matches" : filter === "unread" ? "All read" : filter === "flagged" ? "Nothing flagged" : "No messages here"}
+                {query
+                  ? "Nothing matches"
+                  : filter === "unread"
+                    ? "All read"
+                    : filter === "flagged"
+                      ? "Nothing flagged"
+                      : "No messages here"}
               </p>
               <p className="mt-1 text-sm text-muted-foreground">
-                {query ? "Try other words, or search another folder." : "New mail shows up here on its own."}
+                {query
+                  ? "Try other words, or search another folder."
+                  : "New mail shows up here on its own."}
               </p>
             </div>
           ) : (
@@ -524,7 +695,9 @@ export function MailPage() {
                 <MessageRow
                   key={m.uid}
                   m={m}
-                  sentFolder={folder.role === "sent" || folder.role === "drafts"}
+                  sentFolder={
+                    folder.role === "sent" || folder.role === "drafts"
+                  }
                   active={m.uid === uid}
                   checked={selected.has(m.uid)}
                   selecting={selecting}
@@ -537,15 +710,29 @@ export function MailPage() {
                       return n;
                     })
                   }
-                  onFlag={() => flags.mutate({ uids: [m.uid], ...(m.flagged ? { remove: ["flagged"] } : { add: ["flagged"] }) })}
+                  onFlag={() =>
+                    flags.mutate({
+                      uids: [m.uid],
+                      ...(m.flagged
+                        ? { remove: ["flagged"] }
+                        : { add: ["flagged"] }),
+                    })
+                  }
                 />
               ))}
             </ul>
           )}
           {list.data && items.length < list.data.total && (
             <div className="p-4">
-              <Button variant="outline" className="w-full" disabled={list.isFetching} onClick={() => setLimit((l) => l + PAGE)}>
-                {list.isFetching ? "Loading" : `Show more (${list.data.total - items.length} left)`}
+              <Button
+                variant="outline"
+                className="w-full"
+                disabled={list.isFetching}
+                onClick={() => setLimit((l) => l + PAGE)}
+              >
+                {list.isFetching
+                  ? "Loading"
+                  : `Show more (${list.data.total - items.length} left)`}
               </Button>
             </div>
           )}
@@ -553,13 +740,18 @@ export function MailPage() {
       </section>
 
       {/* The open message */}
-      <section aria-label="Message" className={cn("min-h-0 min-w-0", uid === null && "hidden lg:block")}>
+      <section
+        aria-label="Message"
+        className={cn("min-h-0 min-w-0", uid === null && "hidden lg:block")}
+      >
         {uid === null ? (
           <div className="grid h-full place-items-center p-8 text-center">
             <div className="max-w-xs space-y-1">
               <p className="text-sm font-medium">No message open</p>
               <p className="text-sm text-muted-foreground">
-                Pick one from the list. Keys: <Kbd>j</Kbd> <Kbd>k</Kbd> to move, <Kbd>r</Kbd> to reply, <Kbd>e</Kbd> to archive, <Kbd>c</Kbd> to write.
+                Pick one from the list. Keys: <Kbd>j</Kbd> <Kbd>k</Kbd> to move,{" "}
+                <Kbd>r</Kbd> to reply, <Kbd>e</Kbd> to archive, <Kbd>c</Kbd> to
+                write.
               </p>
             </div>
           </div>
@@ -572,8 +764,12 @@ export function MailPage() {
         ) : message.isError ? (
           <div className="grid h-full place-items-center p-8 text-center">
             <div className="space-y-2">
-              <p className="text-sm font-medium">This message couldn't be opened</p>
-              <p className="text-sm text-muted-foreground">{message.error.message}</p>
+              <p className="text-sm font-medium">
+                This message couldn't be opened
+              </p>
+              <p className="text-sm text-muted-foreground">
+                {message.error.message}
+              </p>
               <Button variant="outline" size="sm" onClick={() => goTo(null)}>
                 Back to the list
               </Button>
@@ -587,19 +783,40 @@ export function MailPage() {
             onReply={(all) => reply(message.data!, all)}
             onForward={() => forward(message.data!)}
             onEdit={() => editDraft(message.data!)}
-            onArchive={archive && folder.id !== archive.id ? () => move.mutate({ uids: [uid], to: archive.id, label: "Archive" }) : undefined}
-            onJunk={junk && folder.id !== junk.id ? () => move.mutate({ uids: [uid], to: junk.id, label: "Junk" }) : undefined}
+            onArchive={
+              canRemove && archive && folder.id !== archive.id
+                ? () =>
+                    move.mutate({
+                      uids: [uid],
+                      to: archive.id,
+                      label: "Archive",
+                    })
+                : undefined
+            }
+            onJunk={
+              canRemove && junk && folder.id !== junk.id
+                ? () => move.mutate({ uids: [uid], to: junk.id, label: "Junk" })
+                : undefined
+            }
             onDelete={() => remove.mutate([uid])}
             onFlag={() =>
-              flags.mutate({ uids: [uid], ...(message.data!.flagged ? { remove: ["flagged"] } : { add: ["flagged"] }) })
+              flags.mutate({
+                uids: [uid],
+                ...(message.data!.flagged
+                  ? { remove: ["flagged"] }
+                  : { add: ["flagged"] }),
+              })
             }
             onUnread={() => {
               flags.mutate({ uids: [uid], remove: ["seen"] });
               goTo(null);
             }}
-            moveMenu={moveMenu([uid], <Button variant="ghost" size="icon-sm" aria-label="Move to">
-              <FolderInputIcon />
-            </Button>)}
+            moveMenu={moveMenu(
+              [uid],
+              <Button variant="ghost" size="icon-sm" aria-label="Move to">
+                <FolderInputIcon />
+              </Button>,
+            )}
           />
         ) : null}
       </section>
@@ -608,7 +825,11 @@ export function MailPage() {
 }
 
 function Kbd({ children }: { children: React.ReactNode }) {
-  return <kbd className="rounded border bg-muted px-1 font-mono text-[0.7rem] text-foreground">{children}</kbd>;
+  return (
+    <kbd className="rounded border bg-muted px-1 font-mono text-[0.7rem] text-foreground">
+      {children}
+    </kbd>
+  );
 }
 
 function MessageRow({
@@ -630,7 +851,9 @@ function MessageRow({
   onCheck: (on: boolean) => void;
   onFlag: () => void;
 }) {
-  const who = sentFolder ? m.recipients || "(no recipients)" : personLabel(m.from) || "(unknown sender)";
+  const who = sentFolder
+    ? m.recipients || "(no recipients)"
+    : personLabel(m.from) || "(unknown sender)";
   return (
     <li
       className={cn(
@@ -641,7 +864,13 @@ function MessageRow({
     >
       <div className="flex gap-3 px-4 py-3">
         <div className="relative mt-0.5 size-9 shrink-0">
-          <Avatar person={sentFolder ? undefined : m.from} className={cn((selecting || checked) && "invisible", "group-hover:invisible")} />
+          <Avatar
+            person={sentFolder ? undefined : m.from}
+            className={cn(
+              (selecting || checked) && "invisible",
+              "group-hover:invisible",
+            )}
+          />
           <input
             type="checkbox"
             checked={checked}
@@ -653,23 +882,56 @@ function MessageRow({
             )}
           />
         </div>
-        <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left outline-none after:absolute after:inset-0 after:left-14 focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="min-w-0 flex-1 text-left outline-none after:absolute after:inset-0 after:left-14 focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
+        >
           <div className="flex items-baseline gap-2">
-            {!m.seen && <span className="size-2 shrink-0 translate-y-[-1px] self-center rounded-full bg-primary" aria-label="Unread" />}
-            <span className={cn("min-w-0 flex-1 truncate text-sm", !m.seen ? "font-semibold" : "font-medium text-foreground/90")}>
+            {!m.seen && (
+              <span
+                className="size-2 shrink-0 translate-y-[-1px] self-center rounded-full bg-primary"
+                aria-label="Unread"
+              />
+            )}
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate text-sm",
+                !m.seen ? "font-semibold" : "font-medium text-foreground/90",
+              )}
+            >
               {m.draft && <span className="mr-1 text-destructive">Draft</span>}
               {who}
             </span>
-            <time className="shrink-0 text-xs text-muted-foreground tabular-nums">{listDate(m.date)}</time>
+            <time className="shrink-0 text-xs text-muted-foreground tabular-nums">
+              {listDate(m.date)}
+            </time>
           </div>
           <div className="mt-0.5 flex items-center gap-1.5">
-            <span className={cn("min-w-0 flex-1 truncate text-sm", !m.seen ? "font-medium" : "text-foreground/85")}>
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate text-sm",
+                !m.seen ? "font-medium" : "text-foreground/85",
+              )}
+            >
               {m.subject || "(no subject)"}
             </span>
-            {m.answered && <ReplyIcon className="size-3.5 shrink-0 text-muted-foreground" aria-label="Answered" />}
-            {m.attachments > 0 && <PaperclipIcon className="size-3.5 shrink-0 text-muted-foreground" aria-label="Has attachments" />}
+            {m.answered && (
+              <ReplyIcon
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-label="Answered"
+              />
+            )}
+            {m.attachments > 0 && (
+              <PaperclipIcon
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-label="Has attachments"
+              />
+            )}
           </div>
-          <p className="mt-0.5 line-clamp-1 text-[0.8125rem] text-muted-foreground">{m.preview || " "}</p>
+          <p className="mt-0.5 line-clamp-1 text-[0.8125rem] text-muted-foreground">
+            {m.preview || " "}
+          </p>
         </button>
         <button
           type="button"
@@ -694,7 +956,11 @@ function PeopleLine({ label, people }: { label: string; people: Person[] }) {
     <p className="truncate text-xs text-muted-foreground">
       <span className="mr-1">{label}</span>
       {people.map((p, i) => (
-        <span key={`${p.address}-${i}`} title={p.address} className="text-foreground/80">
+        <span
+          key={`${p.address}-${i}`}
+          title={p.address}
+          className="text-foreground/80"
+        >
           {i > 0 && ", "}
           {personLabel(p)}
         </span>
@@ -735,7 +1001,13 @@ function Reader({
   return (
     <article className="flex h-full min-h-0 flex-col">
       <div className="flex h-12 shrink-0 items-center gap-0.5 border-b px-3">
-        <Button variant="ghost" size="icon-sm" className="lg:hidden" aria-label="Back to the list" onClick={onBack}>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="lg:hidden"
+          aria-label="Back to the list"
+          onClick={onBack}
+        >
           <ArrowLeftIcon />
         </Button>
         {m.draft ? (
@@ -764,18 +1036,33 @@ function Reader({
             <ArchiveIcon />
           </IconButton>
         )}
-        {moveMenu}
+        {may(folder, "t") && may(folder, "e") && moveMenu}
         {onJunk && (
           <IconButton label="Junk" onClick={onJunk}>
             <ShieldAlertIcon />
           </IconButton>
         )}
-        <IconButton label={folder.role === "trash" ? "Delete for good" : "Delete (#)"} onClick={onDelete}>
-          <Trash2Icon />
-        </IconButton>
+        {may(folder, "t") && may(folder, "e") && (
+          <IconButton
+            label={
+              folder.role === "trash" || folder.owner
+                ? "Delete for good"
+                : "Delete (#)"
+            }
+            onClick={onDelete}
+          >
+            <Trash2Icon />
+          </IconButton>
+        )}
         <div className="ml-auto flex items-center gap-0.5">
-          <IconButton label={m.flagged ? "Remove flag" : "Flag"} onClick={onFlag} pressed={m.flagged}>
-            <FlagIcon className={cn(m.flagged && "fill-current text-primary")} />
+          <IconButton
+            label={m.flagged ? "Remove flag" : "Flag"}
+            onClick={onFlag}
+            pressed={m.flagged}
+          >
+            <FlagIcon
+              className={cn(m.flagged && "fill-current text-primary")}
+            />
           </IconButton>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -801,35 +1088,55 @@ function Reader({
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-5 py-6 sm:px-8">
-          <h2 className="text-xl leading-snug font-semibold tracking-tight text-balance">{m.subject || "(no subject)"}</h2>
+          <h2 className="text-xl leading-snug font-semibold tracking-tight text-balance">
+            {m.subject || "(no subject)"}
+          </h2>
           <div className="mt-5 flex items-start gap-3">
             <Avatar person={from} />
             <div className="min-w-0 flex-1 space-y-0.5">
               <div className="flex flex-wrap items-baseline gap-x-2">
-                <span className="text-sm font-semibold">{personLabel(from) || "(unknown sender)"}</span>
-                {from?.name && <span className="truncate text-xs text-muted-foreground">{from.address}</span>}
+                <span className="text-sm font-semibold">
+                  {personLabel(from) || "(unknown sender)"}
+                </span>
+                {from?.name && (
+                  <span className="truncate text-xs text-muted-foreground">
+                    {from.address}
+                  </span>
+                )}
               </div>
               <PeopleLine label="to" people={m.to} />
               <PeopleLine label="cc" people={m.cc} />
             </div>
-            <time className="shrink-0 text-xs text-muted-foreground" dateTime={new Date(m.date * 1000).toISOString()}>
+            <time
+              className="shrink-0 text-xs text-muted-foreground"
+              dateTime={new Date(m.date * 1000).toISOString()}
+            >
               {dateTime(m.date)}
             </time>
           </div>
           {m.blocked_images > 0 && (
             <p className="mt-5 flex items-center gap-2 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
               <ImageOffIcon className="size-3.5 shrink-0" />
-              {m.blocked_images === 1 ? "1 picture" : `${m.blocked_images} pictures`} from other servers stayed hidden, so the
-              sender can't tell you opened this.
+              {m.blocked_images === 1
+                ? "1 picture"
+                : `${m.blocked_images} pictures`}{" "}
+              from other servers stayed hidden, so the sender can't tell you
+              opened this.
             </p>
           )}
           <div className="mt-5">
-            {m.html ? <HtmlBody html={m.html} /> : <TextBody text={m.text ?? ""} />}
+            {m.html ? (
+              <HtmlBody html={m.html} />
+            ) : (
+              <TextBody text={m.text ?? ""} />
+            )}
           </div>
           {m.attachments.length > 0 && (
             <div className="mt-6 border-t pt-4">
               <p className="mb-2 text-xs font-medium text-muted-foreground">
-                {m.attachments.length === 1 ? "1 attachment" : `${m.attachments.length} attachments`}
+                {m.attachments.length === 1
+                  ? "1 attachment"
+                  : `${m.attachments.length} attachments`}
               </p>
               <ul className="flex flex-wrap gap-2">
                 {m.attachments.map((a) => (
@@ -841,7 +1148,9 @@ function Reader({
                     >
                       <PaperclipIcon className="size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate">{a.name}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">{bytes(a.size)}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {bytes(a.size)}
+                      </span>
                     </a>
                   </li>
                 ))}

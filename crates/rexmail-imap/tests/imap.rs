@@ -190,6 +190,10 @@ async fn starttls_then_login() {
 }
 
 async fn logged_in(e: &Env) -> Client<tokio_rustls::client::TlsStream<TcpStream>> {
+    logged_in_as(e, "alice@example.com").await
+}
+
+async fn logged_in_as(e: &Env, who: &str) -> Client<tokio_rustls::client::TlsStream<TcpStream>> {
     let addr = start(e.ctx.clone(), true).await;
     let tcp = TcpStream::connect(addr).await.unwrap();
     let tls = tls_connector(&e.cert)
@@ -198,7 +202,7 @@ async fn logged_in(e: &Env) -> Client<tokio_rustls::client::TlsStream<TcpStream>
         .unwrap();
     let mut c = Client::new(tls);
     assert!(c.line().await.contains("AUTH=PLAIN"));
-    let ir = STANDARD.encode(format!("\0alice@example.com\0{PASSWORD}"));
+    let ir = STANDARD.encode(format!("\0{who}\0{PASSWORD}"));
     let r = c.cmd(&format!("AUTHENTICATE PLAIN {ir}")).await;
     assert!(last_line(&r).contains("OK"), "{r}");
     c
@@ -408,4 +412,110 @@ async fn quotas() {
     assert!(last_line(&r).contains("NO [OVERQUOTA]"), "{r}");
     let r = c.cmd("MOVE 1 Archive").await;
     assert!(last_line(&r).contains("OK"), "{r}");
+}
+
+#[tokio::test]
+async fn shared_folders_follow_their_rights() {
+    let e = env();
+    e.store
+        .create_account("bob@example.com", &hash_password(PASSWORD).unwrap())
+        .unwrap();
+    deliver(&e.store, MESSAGE);
+    let mut alice = logged_in(&e).await;
+    let mut bob = logged_in_as(&e, "bob@example.com").await;
+
+    // Nothing is shared at first.
+    let caps = bob.cmd("CAPABILITY").await;
+    assert!(
+        caps.contains(" ACL ") && caps.contains("RIGHTS=texk"),
+        "{caps}"
+    );
+    assert!(bob.cmd("NAMESPACE").await.contains("((\"Shared/\" \"/\"))"));
+    assert!(!bob.cmd("LIST \"\" \"*\"").await.contains("Shared"));
+    let r = bob.cmd("SELECT \"Shared/alice@example.com/INBOX\"").await;
+    assert!(last_line(&r).contains("NO [NONEXISTENT]"), "{r}");
+
+    // Alice shares her inbox to read and keep seen state.
+    let r = alice.cmd("SETACL INBOX bob@example.com rls").await;
+    assert!(last_line(&r).contains("OK"), "{r}");
+    let r = alice.cmd("GETACL INBOX").await;
+    assert!(
+        r.contains("* ACL INBOX alice@example.com lrswipkxtea bob@example.com lrs"),
+        "{r}"
+    );
+    assert!(
+        alice
+            .cmd("LISTRIGHTS INBOX bob@example.com")
+            .await
+            .contains("\"\" l r s w i p t e")
+    );
+    assert!(last_line(&alice.cmd("SETACL INBOX bob@example.com lra").await).contains("NO"));
+    assert!(last_line(&alice.cmd("SETACL INBOX alice@example.com lr").await).contains("NO"));
+
+    let r = bob.cmd("LIST \"\" \"*\"").await;
+    assert!(
+        r.contains("(\\Noselect \\HasChildren) \"/\" Shared\r\n"),
+        "{r}"
+    );
+    assert!(r.contains("\"/\" Shared/alice@example.com/INBOX"), "{r}");
+    let r = bob.cmd("LIST \"\" \"Shared/%\"").await;
+    assert!(
+        r.contains("Shared/alice@example.com\r\n") && !r.contains("INBOX"),
+        "{r}"
+    );
+    let r = bob
+        .cmd("STATUS \"Shared/alice@example.com/INBOX\" (MESSAGES UNSEEN)")
+        .await;
+    assert!(r.contains("(MESSAGES 1 UNSEEN 1)"), "{r}");
+    let r = bob.cmd("MYRIGHTS \"Shared/alice@example.com/INBOX\"").await;
+    assert!(
+        r.contains("MYRIGHTS Shared/alice@example.com/INBOX lrs"),
+        "{r}"
+    );
+    assert!(
+        last_line(&bob.cmd("GETACL \"Shared/alice@example.com/INBOX\"").await)
+            .contains("NO [NOPERM]")
+    );
+
+    let r = bob.cmd("SELECT \"Shared/alice@example.com/INBOX\"").await;
+    assert!(
+        r.contains("PERMANENTFLAGS (\\Seen)") && last_line(&r).contains("READ-WRITE"),
+        "{r}"
+    );
+    let r = bob.cmd("FETCH 1 BODY[TEXT]").await;
+    assert!(r.contains("hello from bob") && r.contains("\\Seen"), "{r}");
+    assert!(last_line(&bob.cmd("STORE 1 +FLAGS (\\Flagged)").await).contains("NO [NOPERM]"));
+    assert!(last_line(&bob.cmd("STORE 1 FLAGS (\\Seen)").await).contains("NO [NOPERM]"));
+    assert!(last_line(&bob.cmd("STORE 1 -FLAGS (\\Seen)").await).contains("OK"));
+    assert!(last_line(&bob.cmd("EXPUNGE").await).contains("NO [NOPERM]"));
+    assert!(last_line(&bob.cmd("MOVE 1 INBOX").await).contains("NO [NOPERM]"));
+    // Copying out is reading; it lands in Bob's own inbox.
+    assert!(last_line(&bob.cmd("COPY 1 INBOX").await).contains("OK"));
+    let r = bob
+        .cmd("APPEND \"Shared/alice@example.com/INBOX\" {5+}\r\nhello")
+        .await;
+    assert!(last_line(&r).contains("NO [NOPERM]"), "{r}");
+    assert!(
+        last_line(&bob.cmd("CREATE \"Shared/alice@example.com/New\"").await)
+            .contains("NO [NOPERM]")
+    );
+    assert!(
+        last_line(&bob.cmd("DELETE \"Shared/alice@example.com/INBOX\"").await)
+            .contains("NO [NOPERM]")
+    );
+    assert!(last_line(&bob.cmd("CREATE Shared").await).contains("NO [NOPERM]"));
+
+    // With i, Bob can file mail into it.
+    assert!(last_line(&alice.cmd("SETACL INBOX bob@example.com +i").await).contains("OK"));
+    bob.cmd("SELECT INBOX").await;
+    let r = bob.cmd("COPY 1 \"Shared/alice@example.com/INBOX\"").await;
+    assert!(last_line(&r).contains("OK [COPYUID"), "{r}");
+    let r = alice.cmd("STATUS INBOX (MESSAGES)").await;
+    assert!(r.contains("MESSAGES 2"), "{r}");
+
+    // Taking the share away hides the folder again.
+    assert!(last_line(&alice.cmd("DELETEACL INBOX bob@example.com").await).contains("OK"));
+    let r = bob.cmd("SELECT \"Shared/alice@example.com/INBOX\"").await;
+    assert!(last_line(&r).contains("NO [NONEXISTENT]"), "{r}");
+    assert!(!bob.cmd("LIST \"\" \"*\"").await.contains("Shared"));
 }

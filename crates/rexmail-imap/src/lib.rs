@@ -1,6 +1,7 @@
 //! IMAP4rev1 server (RFC 3501) with the extensions mail apps expect:
 //! LITERAL+, SASL-IR, IDLE, UIDPLUS, MOVE, UNSELECT, SPECIAL-USE, NAMESPACE,
-//! ID and ENABLE.
+//! ID, ENABLE, QUOTA and ACL (RFC 4314). Folders other people share appear
+//! under `Shared/<owner>/`.
 //!
 //! Logins are only accepted over TLS. Every connection works on a snapshot
 //! of the selected mailbox (sequence numbers to UIDs) and learns of changes
@@ -16,7 +17,10 @@ mod write;
 use fetch::{Item, flag_list};
 use parse::{Command, SeqSet, Token, parse_command, trailing_literal};
 use rexmail_auth::{Authenticator, LoginResult, decode_sasl_plain};
-use rexmail_store::{Account, MessageMeta, Store, StoreError};
+use rexmail_store::{
+    Account, GRANTABLE_RIGHTS, Mailbox, MessageMeta, OWNER_RIGHTS, Store, StoreError,
+    normalize_rights,
+};
 use rexmail_tls::{MaybeTls, read_line_limited};
 use std::collections::HashMap;
 use std::io;
@@ -52,6 +56,66 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_millis(500);
 const FETCH_CHUNK: usize = 64;
 const SYSTEM_FLAGS: &[&str] = &["\\Answered", "\\Flagged", "\\Deleted", "\\Seen", "\\Draft"];
+/// The namespace other people's shared folders live in.
+const SHARED: &str = "Shared";
+
+/// A folder as an IMAP name reaches it: the account's own, or one shared
+/// with it as `Shared/<owner>/<name>`, with the rights the account holds.
+struct Opened {
+    mailbox: Mailbox,
+    rights: String,
+}
+
+impl Opened {
+    fn may(&self, right: char) -> bool {
+        self.rights.contains(right)
+    }
+}
+
+/// Owner and folder of a name in the shared namespace.
+fn shared_name(name: &str) -> Option<(&str, &str)> {
+    let rest = name.strip_prefix(SHARED)?.strip_prefix('/')?;
+    let (owner, folder) = rest.split_once('/')?;
+    (!owner.is_empty() && !folder.is_empty()).then_some((owner, folder))
+}
+
+/// True for `Shared` itself and anything under it.
+fn in_shared_namespace(name: &str) -> bool {
+    name == SHARED || name.starts_with("Shared/")
+}
+
+/// Looks a folder up by its IMAP name for `account`.
+fn open_mailbox(st: &Store, account: i64, name: &str) -> Result<Option<Opened>, StoreError> {
+    if in_shared_namespace(name) {
+        let Some((owner, folder)) = shared_name(name) else {
+            return Ok(None);
+        };
+        return Ok(st.shared_mailbox(account, owner, folder)?.map(|s| Opened {
+            mailbox: s.mailbox,
+            rights: s.rights,
+        }));
+    }
+    Ok(st.mailbox(account, name)?.map(|mailbox| Opened {
+        mailbox,
+        rights: OWNER_RIGHTS.to_owned(),
+    }))
+}
+
+/// The right a flag change needs: `s` for \Seen, `t` for \Deleted and
+/// `w` for everything else.
+fn right_for_flag(flag: &str) -> char {
+    match flag {
+        "\\Seen" => 's',
+        "\\Deleted" => 't',
+        _ => 'w',
+    }
+}
+
+fn no_permission<T>(what: &str) -> Result<T, Failure> {
+    Err(Failure::No(format!(
+        "[NOPERM] You may not {what} in this folder"
+    )))
+}
 
 /// Accepts connections on `listener` until it fails. With `implicit_tls`
 /// the TLS handshake runs before anything else (port 993).
@@ -87,6 +151,8 @@ struct Selected {
     uids: Vec<u32>,
     flags: Vec<Vec<String>>,
     version: u64,
+    /// What this account may do here (RFC 4314 letters).
+    rights: String,
 }
 
 impl Selected {
@@ -223,7 +289,7 @@ async fn read_command(conn: &mut Conn, limit: usize, wait: Duration) -> io::Resu
 fn capabilities(ctx: &ImapContext, tls: bool, authed: bool) -> String {
     let mut c = String::from("IMAP4rev1 LITERAL+ SASL-IR ID ENABLE IDLE NAMESPACE UNSELECT");
     if authed {
-        c.push_str(" UIDPLUS MOVE SPECIAL-USE CHILDREN QUOTA QUOTA=RES-STORAGE");
+        c.push_str(" UIDPLUS MOVE SPECIAL-USE CHILDREN QUOTA QUOTA=RES-STORAGE ACL RIGHTS=texk");
     } else if tls {
         c.push_str(" AUTH=PLAIN");
     } else {
@@ -545,7 +611,7 @@ async fn dispatch(conn: &mut Conn, ctx: &Arc<ImapContext>, s: &mut Session, cmd:
             write_out(
                 conn,
                 format!(
-                    "* NAMESPACE ((\"\" \"/\")) NIL NIL\r\n{} OK NAMESPACE completed\r\n",
+                    "* NAMESPACE ((\"\" \"/\")) NIL ((\"Shared/\" \"/\"))\r\n{} OK NAMESPACE completed\r\n",
                     cmd.tag
                 )
                 .as_bytes(),
@@ -562,13 +628,16 @@ async fn dispatch(conn: &mut Conn, ctx: &Arc<ImapContext>, s: &mut Session, cmd:
         "APPEND" => append(conn, ctx, s, &cmd).await,
         "IDLE" => idle(conn, ctx, s, &cmd).await,
         "GETQUOTA" | "GETQUOTAROOT" => get_quota(conn, ctx, s, &cmd, name == "GETQUOTAROOT").await,
+        "MYRIGHTS" | "GETACL" | "SETACL" | "DELETEACL" | "LISTRIGHTS" => {
+            acl(conn, ctx, s, &cmd).await
+        }
         "SETQUOTA" => Err(Failure::No(
             "[NOPERM] Only an administrator can change quotas".into(),
         )),
         _ if s.selected.is_none() => bad("Select a mailbox first"),
         "CLOSE" | "UNSELECT" => {
             let sel = s.selected.take().expect("selected");
-            if name == "CLOSE" && !sel.read_only {
+            if name == "CLOSE" && !sel.read_only && sel.rights.contains('e') {
                 let id = sel.id;
                 ctx.store.run(move |st| st.expunge(id, None)).await?;
             }
@@ -722,24 +791,39 @@ async fn select(
     read_only: bool,
 ) -> Res {
     let name = mailbox_arg(cmd, 0)?;
+    let name_arg = name.clone();
     s.selected = None;
     let acc = account_id(s);
     let version = ctx.store.version();
     let found = ctx
         .store
         .run(move |st| -> Result<_, StoreError> {
-            match st.mailbox(acc, &name)? {
-                Some(mb) => {
-                    let msgs = st.messages(mb.id)?;
-                    Ok(Some((mb, msgs)))
+            match open_mailbox(st, acc, &name)? {
+                Some(o) if o.may('r') => {
+                    let msgs = st.messages(o.mailbox.id)?;
+                    Ok(Some((o, msgs)))
                 }
-                None => Ok(None),
+                _ => Ok(None),
             }
         })
         .await?;
-    let Some((mb, msgs)) = found else {
+    let Some((opened, msgs)) = found else {
         return Err(Failure::No("[NONEXISTENT] No such mailbox".into()));
     };
+    // Read-write only with a right that changes something.
+    let read_only = read_only
+        || !["s", "w", "t", "e", "i"]
+            .iter()
+            .any(|r| opened.rights.contains(r));
+    let mut permanent: Vec<&str> = SYSTEM_FLAGS
+        .iter()
+        .copied()
+        .filter(|f| opened.may(right_for_flag(f)))
+        .collect();
+    if opened.may('w') {
+        permanent.push("\\*");
+    }
+    let mb = &opened.mailbox;
     let mut out = Vec::new();
     let flags = mailbox_flags(&msgs);
     line(&mut out, &format!("* FLAGS ({})", flags.join(" ")));
@@ -765,8 +849,8 @@ async fn select(
         line(
             &mut out,
             &format!(
-                "* OK [PERMANENTFLAGS ({} \\*)] Flags permitted",
-                SYSTEM_FLAGS.join(" ")
+                "* OK [PERMANENTFLAGS ({})] Flags permitted",
+                permanent.join(" ")
             ),
         );
     }
@@ -779,10 +863,16 @@ async fn select(
             cmd.name
         ),
     );
+    let display = if opened.mailbox.account_id == acc {
+        mb.name.clone()
+    } else {
+        name_arg
+    };
     s.selected = Some(Selected {
         id: mb.id,
-        name: mb.name.clone(),
+        name: display,
         read_only,
+        rights: opened.rights.clone(),
         uids: msgs.iter().map(|m| m.uid).collect(),
         flags: msgs.iter().map(|m| m.flags.clone()).collect(),
         version,
@@ -855,36 +945,61 @@ async fn list(
     }
     let full = format!("{reference}{pattern}");
     let acc = account_id(s);
-    let mut boxes = ctx.store.run(move |st| st.mailboxes(acc)).await?;
+    let (mut boxes, shared) = ctx
+        .store
+        .run(move |st| -> Result<_, StoreError> { Ok((st.mailboxes(acc)?, st.shared_with(acc)?)) })
+        .await?;
     // INBOX first, the rest by name.
     boxes.sort_by(|a, b| (a.name != "INBOX", &a.name).cmp(&(b.name != "INBOX", &b.name)));
-    let names: Vec<&str> = boxes.iter().map(|b| b.name.as_str()).collect();
-    for b in &boxes {
-        if lsub && !b.subscribed {
-            continue;
+    // (name, selectable, special use); own folders, then shared ones with
+    // the levels above them that can't be selected.
+    let mut entries: Vec<(String, bool, Option<&str>)> = boxes
+        .iter()
+        .filter(|b| !lsub || b.subscribed)
+        .map(|b| (b.name.clone(), true, special_use(&b.name)))
+        .collect();
+    let mut owners: Vec<&str> = Vec::new();
+    for sh in &shared {
+        if !owners.contains(&sh.owner.as_str()) {
+            if owners.is_empty() {
+                entries.push((SHARED.to_owned(), false, None));
+            }
+            owners.push(&sh.owner);
+            entries.push((format!("{SHARED}/{}", sh.owner), false, None));
         }
-        let matched = if b.name == "INBOX" {
+        entries.push((
+            format!("{SHARED}/{}/{}", sh.owner, sh.mailbox.name),
+            true,
+            None,
+        ));
+    }
+    let names: Vec<String> = entries.iter().map(|e| e.0.clone()).collect();
+    for (name, selectable, special) in &entries {
+        let matched = if name == "INBOX" {
             wildcard(full.to_ascii_uppercase().as_bytes(), b"INBOX")
         } else {
-            wildcard(full.as_bytes(), b.name.as_bytes())
+            wildcard(full.as_bytes(), name.as_bytes())
         };
         if !matched {
             continue;
         }
-        let prefix = format!("{}/", b.name);
+        let prefix = format!("{name}/");
         let mut attrs = vec![if names.iter().any(|n| n.starts_with(&prefix)) {
             "\\HasChildren"
         } else {
             "\\HasNoChildren"
         }];
-        if let Some(u) = special_use(&b.name) {
+        if !selectable {
+            attrs.insert(0, "\\Noselect");
+        }
+        if let Some(u) = special {
             attrs.push(u);
         }
         if lsub {
             attrs.retain(|a| !a.starts_with("\\Has"));
         }
         let mut l = format!("* {} ({}) \"/\" ", cmd.name, attrs.join(" ")).into_bytes();
-        astring(&mut l, &b.name);
+        astring(&mut l, name);
         l.extend_from_slice(b"\r\n");
         out.extend_from_slice(&l);
     }
@@ -904,12 +1019,12 @@ async fn status(conn: &mut Conn, ctx: &ImapContext, s: &mut Session, cmd: &Comma
     let found = ctx
         .store
         .run(move |st| -> Result<_, StoreError> {
-            match st.mailbox(acc, &n2)? {
-                Some(mb) => {
-                    let msgs = st.messages(mb.id)?;
-                    Ok(Some((mb, msgs)))
+            match open_mailbox(st, acc, &n2)? {
+                Some(o) if o.may('r') => {
+                    let msgs = st.messages(o.mailbox.id)?;
+                    Ok(Some((o.mailbox, msgs)))
                 }
-                None => Ok(None),
+                _ => Ok(None),
             }
         })
         .await?;
@@ -933,7 +1048,14 @@ async fn status(conn: &mut Conn, ctx: &ImapContext, s: &mut Session, cmd: &Comma
         parts.push(format!("{it} {v}"));
     }
     let mut l = b"* STATUS ".to_vec();
-    astring(&mut l, &mb.name);
+    astring(
+        &mut l,
+        if mb.account_id == acc {
+            &mb.name
+        } else {
+            &name
+        },
+    );
     l.extend_from_slice(format!(" ({})\r\n", parts.join(" ")).as_bytes());
     l.extend_from_slice(format!("{} OK STATUS completed\r\n", cmd.tag).as_bytes());
     write_out(conn, &l).await?;
@@ -949,6 +1071,32 @@ async fn manage(conn: &mut Conn, ctx: &ImapContext, s: &mut Session, cmd: &Comma
     } else {
         None
     };
+    if [Some(&name), target.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|n| in_shared_namespace(n))
+    {
+        if op == "SUBSCRIBE" || op == "UNSUBSCRIBE" {
+            // Shared folders always show; nothing to keep.
+            let n = name.clone();
+            let found = ctx
+                .store
+                .run(move |st| Ok::<_, StoreError>(open_mailbox(st, acc, &n)?.is_some()))
+                .await?;
+            if !found {
+                return Err(Failure::No("[NONEXISTENT] No such mailbox".into()));
+            }
+            write_out(
+                conn,
+                format!("{} OK {} completed\r\n", cmd.tag, cmd.name).as_bytes(),
+            )
+            .await?;
+            return Ok(Flow::Continue);
+        }
+        return Err(Failure::No(format!(
+            "[NOPERM] Folders under {SHARED}/ belong to the people who share them"
+        )));
+    }
     if op == "DELETE" && s.selected.as_ref().is_some_and(|sel| sel.name == name) {
         s.selected = None;
     }
@@ -1076,19 +1224,34 @@ async fn append(conn: &mut Conn, ctx: &ImapContext, s: &mut Session, cmd: &Comma
     let res = ctx
         .store
         .run(move |st| -> Result<_, StoreError> {
-            let Some(mb) = st.mailbox(acc, &name)? else {
+            let Some(o) = open_mailbox(st, acc, &name)? else {
                 return Ok(None);
             };
-            if st.quota_check(acc, message.len() as u64)?.is_some() {
-                return Ok(Some(None));
+            if !o.may('i') {
+                return Ok(Some(Err(())));
+            }
+            // Flags this account may not set are left off (RFC 4314).
+            let flags: Vec<String> = flags
+                .into_iter()
+                .filter(|f| o.may(right_for_flag(f)))
+                .collect();
+            let mb = o.mailbox;
+            if st
+                .quota_check(mb.account_id, message.len() as u64)?
+                .is_some()
+            {
+                return Ok(Some(Ok(None)));
             }
             let blob = st.put_blob(&message)?;
             let uid = st.append(mb.id, &blob, message.len() as u32, date, &flags)?;
-            Ok(Some(Some((mb.uid_validity, uid))))
+            Ok(Some(Ok(Some((mb.uid_validity, uid)))))
         })
         .await?;
     let Some(res) = res else {
         return Err(Failure::No("[TRYCREATE] No such mailbox".into()));
+    };
+    let Ok(res) = res else {
+        return no_permission("add messages");
     };
     let Some((validity, uid)) = res else {
         return Err(Failure::No("[OVERQUOTA] The mailbox is full".into()));
@@ -1126,7 +1289,7 @@ async fn get_quota(
     let (exists, usage) = ctx
         .store
         .run(move |st| -> Result<_, StoreError> {
-            let exists = !by_mailbox || st.mailbox(acc, &mailbox)?.is_some();
+            let exists = !by_mailbox || open_mailbox(st, acc, &mailbox)?.is_some();
             Ok((exists, st.usage(acc)?))
         })
         .await?;
@@ -1260,6 +1423,9 @@ async fn expunge(
     if sel.read_only {
         return Err(Failure::No("[READ-ONLY] Mailbox is read-only".into()));
     }
+    if !sel.rights.contains('e') {
+        return no_permission("expunge messages");
+    }
     let only = if uid_mode {
         let set = set_arg(cmd, 0)?;
         Some(
@@ -1378,7 +1544,7 @@ async fn fetch(
         .map(|i| (i, sel.uids[i]))
         .collect();
     let need = items.iter().any(Item::needs_content);
-    let set_seen = !read_only && items.iter().any(Item::sets_seen);
+    let set_seen = !read_only && sel.rights.contains('s') && items.iter().any(Item::sets_seen);
     let mut items_with_flags = items.clone();
     if set_seen && !items.contains(&Item::Flags) {
         items_with_flags.push(Item::Flags);
@@ -1477,6 +1643,15 @@ async fn store(
     if sel.read_only {
         return Err(Failure::No("[READ-ONLY] Mailbox is read-only".into()));
     }
+    // Replacing every flag may touch any of them.
+    let needed: Vec<char> = if op == '=' {
+        vec!['s', 't', 'w']
+    } else {
+        flags.iter().map(|f| right_for_flag(f)).collect()
+    };
+    if needed.iter().any(|r| !sel.rights.contains(*r)) {
+        return no_permission("change these flags");
+    }
     let id = sel.id;
     let targets: Vec<(usize, u32)> = sel
         .resolve(&set, uid_mode)
@@ -1554,6 +1729,9 @@ async fn copy(
     if is_move && sel.read_only {
         return Err(Failure::No("[READ-ONLY] Mailbox is read-only".into()));
     }
+    if is_move && !(sel.rights.contains('t') && sel.rights.contains('e')) {
+        return no_permission("move messages out");
+    }
     let id = sel.id;
     let uids: Vec<u32> = sel
         .resolve(&set, uid_mode)
@@ -1564,28 +1742,40 @@ async fn copy(
     let res = ctx
         .store
         .run(move |st| -> Result<_, StoreError> {
-            let Some(to) = st.mailbox(acc, &target)? else {
+            let Some(to) = open_mailbox(st, acc, &target)? else {
                 return Ok(None);
             };
-            let pairs = if is_move {
-                st.move_messages(id, &uids, to.id)?
-            } else {
+            if !to.may('i') {
+                return Ok(Some(Err(())));
+            }
+            let to = to.mailbox;
+            let from_owner = st.mailbox_by_id(id)?.map(|m| m.account_id);
+            // Copies, and moves into someone else's folders, count against
+            // the quota of whoever owns the folder they land in.
+            if !is_move || from_owner != Some(to.account_id) {
                 let size: u64 = st
                     .messages(id)?
                     .iter()
                     .filter(|m| uids.contains(&m.uid))
                     .map(|m| u64::from(m.size))
                     .sum();
-                if st.quota_check(acc, size)?.is_some() {
-                    return Ok(Some(None));
+                if st.quota_check(to.account_id, size)?.is_some() {
+                    return Ok(Some(Ok(None)));
                 }
+            }
+            let pairs = if is_move {
+                st.move_messages(id, &uids, to.id)?
+            } else {
                 st.copy(id, &uids, to.id)?
             };
-            Ok(Some(Some((to.uid_validity, pairs))))
+            Ok(Some(Ok(Some((to.uid_validity, pairs)))))
         })
         .await?;
     let Some(res) = res else {
         return Err(Failure::No("[TRYCREATE] No such mailbox".into()));
+    };
+    let Ok(res) = res else {
+        return no_permission("add messages");
     };
     let Some((validity, pairs)) = res else {
         return Err(Failure::No(
@@ -1615,6 +1805,122 @@ async fn copy(
             &format!("{} OK {code}{} completed", cmd.tag, cmd.name),
         );
     }
+    write_out(conn, &out).await?;
+    Ok(Flow::Continue)
+}
+
+/// The ACL commands of RFC 4314. Anyone can ask for their own rights;
+/// only a folder's owner sees and changes who else has access.
+async fn acl(conn: &mut Conn, ctx: &ImapContext, s: &mut Session, cmd: &Command) -> Res {
+    let acc = account_id(s);
+    let me = s
+        .account
+        .as_ref()
+        .map(|a| a.address.clone())
+        .unwrap_or_default();
+    let name = mailbox_arg(cmd, 0)?;
+    let op = cmd.name.clone();
+    let who = match op.as_str() {
+        "SETACL" | "DELETEACL" | "LISTRIGHTS" => Some(arg_text(cmd, 1)?.to_ascii_lowercase()),
+        _ => None,
+    };
+    let change = if op == "SETACL" {
+        Some(arg_text(cmd, 2)?)
+    } else {
+        None
+    };
+    let n = name.clone();
+    let opened = ctx.store.run(move |st| open_mailbox(st, acc, &n)).await?;
+    let Some(opened) = opened else {
+        return Err(Failure::No("[NONEXISTENT] No such mailbox".into()));
+    };
+    let mut out = Vec::new();
+    let mut l = Vec::new();
+    match op.as_str() {
+        "MYRIGHTS" => {
+            l.extend_from_slice(b"* MYRIGHTS ");
+            astring(&mut l, &name);
+            l.push(b' ');
+            astring(&mut l, &opened.rights);
+            l.extend_from_slice(b"\r\n");
+        }
+        _ if !opened.may('a') => {
+            return no_permission("see or change who has access");
+        }
+        "LISTRIGHTS" => {
+            let who = who.expect("identifier");
+            l.extend_from_slice(b"* LISTRIGHTS ");
+            astring(&mut l, &name);
+            l.push(b' ');
+            astring(&mut l, &who);
+            if who == me {
+                l.push(b' ');
+                astring(&mut l, OWNER_RIGHTS);
+            } else {
+                l.extend_from_slice(b" \"\"");
+                for r in GRANTABLE_RIGHTS.chars() {
+                    l.push(b' ');
+                    l.push(r as u8);
+                }
+            }
+            l.extend_from_slice(b"\r\n");
+        }
+        "GETACL" => {
+            let id = opened.mailbox.id;
+            let shares = ctx.store.run(move |st| st.mailbox_acl(id)).await?;
+            l.extend_from_slice(b"* ACL ");
+            astring(&mut l, &name);
+            l.push(b' ');
+            astring(&mut l, &me);
+            l.push(b' ');
+            astring(&mut l, OWNER_RIGHTS);
+            for sh in shares {
+                l.push(b' ');
+                astring(&mut l, &sh.address);
+                l.push(b' ');
+                astring(&mut l, &sh.rights);
+            }
+            l.extend_from_slice(b"\r\n");
+        }
+        _ => {
+            let who = who.expect("identifier");
+            if who == me {
+                return Err(Failure::No(
+                    "[CANNOT] The owner always keeps every right".into(),
+                ));
+            }
+            let id = opened.mailbox.id;
+            let folder = opened.mailbox.name.clone();
+            ctx.store
+                .run(move |st| -> Result<(), StoreError> {
+                    let current = st
+                        .mailbox_acl(id)?
+                        .into_iter()
+                        .find(|sh| sh.address == who)
+                        .map(|sh| sh.rights)
+                        .unwrap_or_default();
+                    let next = match change.as_deref() {
+                        None => String::new(),
+                        Some(c) => {
+                            if let Some(add) = c.strip_prefix('+') {
+                                normalize_rights(add, GRANTABLE_RIGHTS)?;
+                                format!("{current}{add}")
+                            } else if let Some(drop) = c.strip_prefix('-') {
+                                normalize_rights(drop, GRANTABLE_RIGHTS)?;
+                                let drop = drop.replace('d', "te");
+                                current.chars().filter(|r| !drop.contains(*r)).collect()
+                            } else {
+                                c.to_owned()
+                            }
+                        }
+                    };
+                    st.share_mailbox(acc, &folder, &who, &next)
+                })
+                .await?;
+        }
+    }
+    out.extend_from_slice(&l);
+    line(&mut out, &format!("{} OK {} completed", cmd.tag, cmd.name));
     write_out(conn, &out).await?;
     Ok(Flow::Continue)
 }

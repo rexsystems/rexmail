@@ -18,6 +18,7 @@ mod mail;
 mod quota;
 mod rules;
 mod scheduled;
+mod sharing;
 mod spam;
 pub mod time;
 mod tls;
@@ -45,6 +46,10 @@ pub use rules::{
 };
 pub use scheduled::{
     MAX_SCHEDULE_AHEAD, MAX_SCHEDULED, NewScheduled, Scheduled, ScheduledStatus, check_send_at,
+};
+pub use sharing::{
+    GRANTABLE_RIGHTS, MAX_SHARES_PER_FOLDER, MailboxShare, OWNER_RIGHTS, ShareGrant, SharedMailbox,
+    normalize_rights,
 };
 pub use spam::{
     DEFAULT_JUNK_SCORE, DEFAULT_QUARANTINE_SCORE, Destination, ListEntry, ListKind, QuarantineItem,

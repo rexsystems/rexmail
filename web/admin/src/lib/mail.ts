@@ -12,6 +12,18 @@ export interface Folder {
   role: Role | null;
   total: number;
   unread: number;
+  /** Set on a folder someone else shares with this account. */
+  owner?: string;
+  /** What this account may do in a shared folder (IMAP ACL letters). */
+  rights?: string;
+}
+
+/** Whether a folder allows something: always in one's own folders. */
+export function may(
+  f: Pick<Folder, "rights"> | undefined,
+  right: string,
+): boolean {
+  return !f?.rights || f.rights.includes(right);
 }
 
 export interface Person {
@@ -85,13 +97,17 @@ export const folderLabels: Record<Role, string> = {
 };
 
 export function folderLabel(f: Pick<Folder, "name" | "role">): string {
-  return f.role ? folderLabels[f.role] : f.name;
+  if (f.role) return folderLabels[f.role];
+  return f.name === "INBOX" ? "Inbox" : f.name;
 }
 
 export function useFolders() {
   return useQuery({
     queryKey: ["mail", "folders"],
-    queryFn: () => api.get<{ mailboxes: Folder[] }>("/mail/mailboxes").then((r) => r.mailboxes),
+    queryFn: () =>
+      api
+        .get<{ mailboxes: Folder[]; shared?: Folder[] }>("/mail/mailboxes")
+        .then((r) => [...r.mailboxes, ...(r.shared ?? [])]),
     refetchInterval: 30_000,
   });
 }
@@ -118,7 +134,10 @@ export function listDate(unix: number): string {
   const d = new Date(unix * 1000);
   const now = new Date();
   if (d.toDateString() === now.toDateString()) {
-    return d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    return d.toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+    });
   }
   if (d.getFullYear() === now.getFullYear()) {
     return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
@@ -134,12 +153,18 @@ export function rawUrl(m: FullMessage): string {
   return `/api/mail/mailboxes/${m.mailbox_id}/messages/${m.uid}/raw`;
 }
 
-export async function fileToUpload(file: File): Promise<{ name: string; type: string; data: string }> {
+export async function fileToUpload(
+  file: File,
+): Promise<{ name: string; type: string; data: string }> {
   const buf = new Uint8Array(await file.arrayBuffer());
   let bin = "";
   const chunk = 0x8000;
   for (let i = 0; i < buf.length; i += chunk) {
     bin += String.fromCharCode(...buf.subarray(i, i + chunk));
   }
-  return { name: file.name, type: file.type || "application/octet-stream", data: btoa(bin) };
+  return {
+    name: file.name,
+    type: file.type || "application/octet-stream",
+    data: btoa(bin),
+  };
 }
