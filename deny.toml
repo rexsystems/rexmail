@@ -1,9 +1,27 @@
-# cargo-deny: known vulnerabilities, duplicate or unwanted crates, and crate
-# sources. License checks are added once the project license is chosen.
+# cargo-deny: known vulnerabilities, licenses, duplicate or unwanted crates,
+# and crate sources.
 
 [advisories]
 version = 2
 yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# Every dependency must be under a license compatible with AGPL-3.0.
+allow = [
+    "AGPL-3.0-only",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Zlib",
+]
 
 [bans]
 multiple-versions = "warn"

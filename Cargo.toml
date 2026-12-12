@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 repository = "https://github.com/rexsystems/rexmail"
-# License not chosen yet, see README.
+license = "AGPL-3.0-only"
 publish = false
 
 [workspace.lints.rust]

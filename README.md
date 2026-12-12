@@ -81,5 +81,7 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability and
 
 ## License
 
-Not chosen yet (AGPL-3.0 or Apache-2.0 are being considered). Until a license
-file is added, no license is granted.
+rexmail is free software under the [GNU Affero General Public License v3.0
+only](LICENSE) (`AGPL-3.0-only`). You can use, study, change and share it. If
+you run a changed version as a service for other people, you must offer them
+the source of your changes.

@@ -1,7 +1,11 @@
 //! Finding the mail servers for a domain.
 
 use crate::Outcome;
-use hickory_resolver::{TokioResolver, proto::ProtoErrorKind};
+use hickory_resolver::{
+    TokioResolver,
+    net::{DnsError, NetError, NoRecords},
+    proto::{op::ResponseCode, rr::RData},
+};
 use std::net::SocketAddr;
 
 /// A server to try: its host name (for TLS) and address.
@@ -24,7 +28,8 @@ impl Resolver {
     pub fn system() -> std::io::Result<Self> {
         let r = TokioResolver::builder_tokio()
             .map_err(std::io::Error::other)?
-            .build();
+            .build()
+            .map_err(std::io::Error::other)?;
         Ok(Resolver::Dns(Box::new(r)))
     }
 
@@ -36,13 +41,12 @@ impl Resolver {
     }
 }
 
-fn is_no_records(e: &hickory_resolver::ResolveError) -> (bool, bool) {
+fn is_no_records(e: &NetError) -> (bool, bool) {
     // (no records at all, domain does not exist)
-    match e.proto().map(|p| p.kind()) {
-        Some(ProtoErrorKind::NoRecordsFound { response_code, .. }) => (
-            true,
-            *response_code == hickory_resolver::proto::op::ResponseCode::NXDomain,
-        ),
+    match e {
+        NetError::Dns(DnsError::NoRecordsFound(NoRecords { response_code, .. })) => {
+            (true, *response_code == ResponseCode::NXDomain)
+        }
         _ => (false, false),
     }
 }
@@ -56,9 +60,13 @@ async fn resolve_dns(r: &TokioResolver, domain: &str) -> Result<Vec<Target>, Out
     }
     let fqdn = format!("{domain}.");
     let mut hosts: Vec<(u16, String)> = match r.mx_lookup(fqdn.as_str()).await {
-        Ok(mx) => mx
+        Ok(lookup) => lookup
+            .answers()
             .iter()
-            .map(|m| (m.preference(), m.exchange().to_utf8()))
+            .filter_map(|r| match &r.data {
+                RData::MX(m) => Some((m.preference, m.exchange.to_utf8())),
+                _ => None,
+            })
             .collect(),
         Err(e) => match is_no_records(&e) {
             (true, true) => {
@@ -75,6 +83,9 @@ async fn resolve_dns(r: &TokioResolver, domain: &str) -> Result<Vec<Target>, Out
             }
         },
     };
+    if hosts.is_empty() {
+        hosts.push((0, fqdn.clone()));
+    }
     hosts.sort_by_key(|(p, _)| *p);
     // RFC 7505 null MX: the domain accepts no mail.
     if hosts.len() == 1 && (hosts[0].1 == "." || hosts[0].1.is_empty()) {
