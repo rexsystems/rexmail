@@ -22,15 +22,17 @@ async fn remote_server(store: Store) -> SocketAddr {
             5,
             Duration::from_secs(60),
         )),
-        store,
+        store: store.clone(),
         hostname: "mx.remote.example".into(),
         tls: Some(tls),
         max_message_size: 1_000_000,
         max_recipients: 10,
         timeout: Duration::from_secs(10),
         max_connections: 10,
-        queue_wake: Default::default(),
-        dkim: Default::default(),
+        delivery: Arc::new(rexmail_delivery::Delivery::new(
+            store.clone(),
+            "mx.remote.example",
+        )),
     });
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -40,7 +42,7 @@ async fn remote_server(store: Store) -> SocketAddr {
 
 fn queue_ctx(store: Store, addr: SocketAddr) -> Arc<QueueContext> {
     Arc::new(QueueContext {
-        store,
+        store: store.clone(),
         hostname: "mail.local.example".into(),
         resolver: Resolver::Static(vec![Target {
             host: "mx.remote.example".into(),

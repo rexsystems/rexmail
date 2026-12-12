@@ -44,6 +44,8 @@ const MIGRATIONS: &[&str] = &[
         ip TEXT NOT NULL DEFAULT ''
     );
     "#,
+    // 2: the webmail.
+    crate::mail::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

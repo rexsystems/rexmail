@@ -7,10 +7,12 @@
 
 mod admin;
 mod blob;
+mod mail;
 pub mod time;
 
 pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSession};
 pub use blob::{BlobId, BlobStore};
+pub use mail::{ListFilter, ListedMessage, MailboxCounts, Summary};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
@@ -845,6 +847,7 @@ impl Store {
             .optional()?
             .is_some();
         if !used {
+            self.forget_summary(blob)?;
             self.blobs.delete(blob)?;
         }
         Ok(())

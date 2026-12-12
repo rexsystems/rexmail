@@ -12,15 +12,19 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ammonia = "4.2.6"
 anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "matched-path"] }
 base64 = "0.23.1"
 getrandom = "0.4.4"
+mail-builder = "2.0.1"
+mail-parser = "1.0.4"
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 rexmail-acme = { version = "0.1.0", path = "../rexmail-acme" }
 rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
+rexmail-delivery = { version = "0.1.0", path = "../rexmail-delivery" }
 rexmail-config = { version = "0.1.0", path = "../rexmail-config" }
 rexmail-mailauth = { version = "0.1.0", path = "../rexmail-mailauth" }
 rexmail-setup = { version = "0.1.0", path = "../rexmail-setup" }

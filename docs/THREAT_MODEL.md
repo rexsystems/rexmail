@@ -29,5 +29,10 @@ reach. Status: ✅ done, 🚧 planned.
 | Theft of the TLS or ACME account key | Both are written atomically, readable by the owner only (0600), and never logged ✅ |
 | Certificate for our name issued to someone else, or our challenge answer reused | The TLS-ALPN-01 answer is only given to connections that ask for `acme-tls/1` with our host name, and only while an order is open; CAA records 🚧 |
 | Expired certificate | Renewal starts with a third of the lifetime left, retries hourly on failure, and the new certificate is used without a restart ✅; expiry alert for the admin 🚧 |
+| Scripts in mail shown in webmail | Message HTML is cleaned on the server with an allow list (ammonia): no scripts, event handlers, forms, frames or `javascript:` links ✅; rendered in a shadow root under the panel's strict CSP, which also blocks any script that slipped through ✅ |
+| Tracking pictures in mail | Pictures from other servers are removed before the message reaches the browser and the reader is told how many ✅; only pictures attached to the message are shown, inlined by the server ✅ |
+| Harmful attachments opened in the panel's origin | Downloads are always `Content-Disposition: attachment` with a sandbox CSP and `nosniff`; HTML, SVG, XML, JavaScript and PDF are sent as `application/octet-stream` ✅ |
+| Reading or changing other users' mail over the web | Every mailbox and message lookup checks the signed-in account owns it ✅ |
+| Sending as someone else from webmail | The From address must be the account's own or one of its aliases ✅; sent mail goes through the same checks, DKIM signing and queue as SMTP submission ✅ |
 | Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
 | Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |

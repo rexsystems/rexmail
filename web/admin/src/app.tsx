@@ -12,6 +12,7 @@ import { AuditPage } from "@/pages/audit";
 import { DomainDnsPage } from "@/pages/domain-dns";
 import { DomainsPage } from "@/pages/domains";
 import { LoginPage } from "@/pages/login";
+import { MailPage } from "@/pages/mail";
 import { OverviewPage } from "@/pages/overview";
 import { SecurityPage } from "@/pages/security";
 
@@ -58,7 +59,7 @@ export function App() {
   const admin = me.role === "admin";
   return (
     <Routes>
-      <Route path="/login" element={<Navigate to={admin ? "/" : "/security"} replace />} />
+      <Route path="/login" element={<Navigate to={admin ? "/" : "/mail"} replace />} />
       <Route element={<Layout me={me} />}>
         {admin && (
           <>
@@ -70,8 +71,11 @@ export function App() {
             <Route path="audit" element={<AuditPage />} />
           </>
         )}
+        <Route path="mail" element={<MailPage />} />
+        <Route path="mail/:folder" element={<MailPage />} />
+        <Route path="mail/:folder/:uid" element={<MailPage />} />
         <Route path="security" element={<SecurityPage />} />
-        <Route path="*" element={<Navigate to={admin ? "/" : "/security"} replace />} />
+        <Route path="*" element={<Navigate to={admin ? "/" : "/mail"} replace />} />
       </Route>
     </Routes>
   );

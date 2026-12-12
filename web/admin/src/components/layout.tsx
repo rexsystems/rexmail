@@ -1,11 +1,45 @@
-import { ActivityIcon, AtSignIcon, GlobeIcon, LayoutDashboardIcon, LogOutIcon, MenuIcon, ShieldCheckIcon, UsersIcon } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  ActivityIcon,
+  ArchiveIcon,
+  AtSignIcon,
+  EllipsisIcon,
+  FileTextIcon,
+  FolderIcon,
+  GlobeIcon,
+  InboxIcon,
+  LayoutDashboardIcon,
+  LogOutIcon,
+  MenuIcon,
+  PencilLineIcon,
+  PlusIcon,
+  SendIcon,
+  ShieldAlertIcon,
+  ShieldCheckIcon,
+  Trash2Icon,
+  UsersIcon,
+} from "lucide-react";
 import { useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { toast } from "sonner";
 
 import { Logo } from "@/components/logo";
+import { ComposeProvider, useCompose } from "@/components/mail/compose";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import type { Me } from "@/lib/api";
+import { api, type Me } from "@/lib/api";
+import { type Folder, folderLabel, type Role, useFolders } from "@/lib/mail";
 import { useSignOut } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
@@ -17,9 +51,165 @@ const adminLinks = [
   { to: "/audit", label: "Activity", icon: ActivityIcon },
 ];
 
+const roleIcons: Record<Role, typeof InboxIcon> = {
+  inbox: InboxIcon,
+  drafts: FileTextIcon,
+  sent: SendIcon,
+  archive: ArchiveIcon,
+  junk: ShieldAlertIcon,
+  trash: Trash2Icon,
+};
+
+const linkClass = ({ isActive }: { isActive: boolean }) =>
+  cn(
+    "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground",
+    isActive && "bg-sidebar-accent font-medium text-sidebar-foreground",
+  );
+
+type FolderDialog = { kind: "new" } | { kind: "rename"; folder: Folder } | { kind: "delete"; folder: Folder } | null;
+
+function MailNav({ onNavigate }: { onNavigate?: () => void }) {
+  const folders = useFolders();
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const [dialog, setDialog] = useState<FolderDialog>(null);
+  const [name, setName] = useState("");
+
+  const save = useMutation({
+    mutationFn: async () => {
+      if (dialog?.kind === "new") return api.post<Folder>("/mail/mailboxes", { name: name.trim() });
+      if (dialog?.kind === "rename") return api.patch(`/mail/mailboxes/${dialog.folder.id}`, { name: name.trim() });
+      if (dialog?.kind === "delete") return api.del(`/mail/mailboxes/${dialog.folder.id}`);
+    },
+    onSuccess: () => {
+      if (dialog?.kind === "delete") {
+        toast(`Deleted ${dialog.folder.name}`);
+        navigate("/mail");
+      }
+      setDialog(null);
+      client.invalidateQueries({ queryKey: ["mail"] });
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  const list = folders.data ?? [];
+  const special = list.filter((f) => f.role);
+  const custom = list.filter((f) => !f.role);
+  const row = (f: Folder) => {
+    const Icon = f.role ? roleIcons[f.role] : FolderIcon;
+    const count = f.role === "drafts" ? f.total : f.role === "trash" || f.role === "sent" ? 0 : f.unread;
+    return (
+      <div key={f.id} className="group relative">
+        <NavLink to={`/mail/${f.id}`} onClick={onNavigate} className={linkClass}>
+          <Icon className="size-4 opacity-70" />
+          <span className="min-w-0 flex-1 truncate">{folderLabel(f)}</span>
+          {count > 0 && (
+            <span className={cn("text-xs tabular-nums", f.role === "inbox" ? "font-semibold text-primary" : "text-muted-foreground", !f.role && "group-hover:invisible")}>
+              {count}
+            </span>
+          )}
+        </NavLink>
+        {!f.role && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label={`Options for ${f.name}`}
+                className="absolute top-1/2 right-1 -translate-y-1/2 rounded-sm p-1 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 data-[state=open]:opacity-100"
+              >
+                <EllipsisIcon className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuItem
+                onSelect={() => {
+                  setName(f.name);
+                  setDialog({ kind: "rename", folder: f });
+                }}
+              >
+                Rename
+              </DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onSelect={() => setDialog({ kind: "delete", folder: f })}>
+                Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <p className="px-2 pt-2 pb-1.5 text-xs font-medium text-muted-foreground">Mail</p>
+      {special.map(row)}
+      <div className="flex items-center justify-between px-2 pt-4 pb-1">
+        <p className="text-xs font-medium text-muted-foreground">Folders</p>
+        <button
+          type="button"
+          aria-label="New folder"
+          title="New folder"
+          onClick={() => {
+            setName("");
+            setDialog({ kind: "new" });
+          }}
+          className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+        >
+          <PlusIcon className="size-3.5" />
+        </button>
+      </div>
+      {custom.map(row)}
+      {custom.length === 0 && <p className="px-2 py-1 text-xs text-muted-foreground">None yet</p>}
+
+      <AlertDialog open={dialog !== null} onOpenChange={(o) => !o && setDialog(null)}>
+        <AlertDialogContent>
+          <form
+            className="contents"
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate();
+            }}
+          >
+            <AlertDialogTitle>
+              {dialog?.kind === "new" ? "New folder" : dialog?.kind === "rename" ? "Rename folder" : `Delete ${dialog?.folder.name}?`}
+            </AlertDialogTitle>
+            {dialog?.kind === "delete" ? (
+              <AlertDialogDescription>
+                {dialog.folder.total > 0
+                  ? `Its ${dialog.folder.total} ${dialog.folder.total === 1 ? "message goes" : "messages go"} with it, and this can't be undone.`
+                  : "The folder is empty."}
+              </AlertDialogDescription>
+            ) : (
+              <>
+                <AlertDialogDescription className="sr-only">Folder name</AlertDialogDescription>
+                <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Folder name" aria-label="Folder name" maxLength={200} />
+              </>
+            )}
+            <AlertDialogFooter>
+              <AlertDialogCancel type="button">Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                type="submit"
+                destructive={dialog?.kind === "delete"}
+                disabled={save.isPending || (dialog?.kind !== "delete" && !name.trim())}
+                onClick={(e) => {
+                  e.preventDefault();
+                  save.mutate();
+                }}
+              >
+                {dialog?.kind === "new" ? "Create" : dialog?.kind === "rename" ? "Rename" : "Delete"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </form>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
+
 function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
   const signOut = useSignOut();
   const navigate = useNavigate();
+  const compose = useCompose();
   const links = me.role === "admin" ? adminLinks : [];
   const initials = (me.display_name || me.address).slice(0, 1).toUpperCase();
   return (
@@ -27,8 +217,21 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
       <div className="flex h-14 items-center px-5">
         <Logo />
       </div>
-      <nav className="flex-1 space-y-0.5 px-3 py-2" aria-label="Main">
-        {links.length > 0 && <p className="px-2 pt-2 pb-1.5 text-xs font-medium text-muted-foreground">Server</p>}
+      <div className="px-3 pb-2">
+        <Button
+          className="w-full justify-start"
+          onClick={() => {
+            onNavigate?.();
+            compose.open();
+          }}
+        >
+          <PencilLineIcon />
+          Write
+        </Button>
+      </div>
+      <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-3 py-2" aria-label="Main">
+        <MailNav onNavigate={onNavigate} />
+        {links.length > 0 && <p className="px-2 pt-5 pb-1.5 text-xs font-medium text-muted-foreground">Server</p>}
         {links.map(({ to, label, icon: Icon, end }) => (
           <NavLink
             key={to}
@@ -87,7 +290,16 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
 }
 
 export function Layout({ me }: { me: Me }) {
+  return (
+    <ComposeProvider>
+      <Shell me={me} />
+    </ComposeProvider>
+  );
+}
+
+function Shell({ me }: { me: Me }) {
   const [open, setOpen] = useState(false);
+  const mail = useLocation().pathname.startsWith("/mail");
   return (
     <div className="min-h-svh lg:grid lg:grid-cols-[15.5rem_1fr]">
       <aside className="sticky top-0 hidden h-svh border-r border-sidebar-border bg-sidebar lg:block">
@@ -105,11 +317,17 @@ export function Layout({ me }: { me: Me }) {
           <Nav me={me} onNavigate={() => setOpen(false)} />
         </SheetContent>
       </Sheet>
-      <main className="min-w-0 px-5 py-8 sm:px-8 lg:px-12 lg:py-10">
-        <div className="mx-auto max-w-5xl">
+      {mail ? (
+        <main className="h-[calc(100svh-3.5rem)] min-w-0 overflow-hidden lg:h-svh">
           <Outlet />
-        </div>
-      </main>
+        </main>
+      ) : (
+        <main className="min-w-0 px-5 py-8 sm:px-8 lg:px-12 lg:py-10">
+          <div className="mx-auto max-w-5xl">
+            <Outlet />
+          </div>
+        </main>
+      )}
     </div>
   );
 }

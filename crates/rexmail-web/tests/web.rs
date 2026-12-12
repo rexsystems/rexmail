@@ -460,3 +460,317 @@ async fn new_password_signs_out_elsewhere() {
         "the other is out"
     );
 }
+
+#[tokio::test]
+async fn webmail_reads_sends_moves_and_deletes() {
+    let p = start().await;
+    let admin = client();
+    assert_eq!(
+        login(&admin, &p, "admin@x.org", "admin password 1").await.0,
+        200
+    );
+    let (s, _) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/accounts",
+        json!({ "address": "ana@x.org", "password": "ana password 123", "role": "user" }),
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    // Admin writes to Ana, with an attachment and a reply-worthy subject.
+    let (s, sent) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/mail/send",
+        json!({
+            "to": ["Ana <ana@x.org>"],
+            "subject": "Raport lunar",
+            "text": "Salut Ana,\nraportul e atașat.",
+            "attachments": [{ "name": "raport.txt", "type": "text/plain", "data": "aGVsbG8=" }],
+        }),
+    )
+    .await;
+    assert_eq!(s, 200, "{sent}");
+    assert_eq!(sent["local"], 1);
+
+    // Sending as someone else's address is refused.
+    let (s, _) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/mail/send",
+        json!({ "from": "ana@x.org", "to": ["ana@x.org"], "subject": "x", "text": "x" }),
+    )
+    .await;
+    assert_eq!(s, 400);
+
+    let ana = client();
+    assert_eq!(
+        login(&ana, &p, "ana@x.org", "ana password 123").await.0,
+        200
+    );
+    let (_, boxes) = call(&ana, &p, "GET", "/api/mail/mailboxes", Value::Null).await;
+    let list = boxes["mailboxes"].as_array().unwrap();
+    assert_eq!(list[0]["role"], "inbox");
+    assert_eq!(list[0]["unread"], 1);
+    let inbox = list[0]["id"].as_i64().unwrap();
+    let id_of = |role: &str| {
+        list.iter().find(|m| m["role"] == role).unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let archive = id_of("archive");
+    let trash = id_of("trash");
+
+    let (_, page) = call(
+        &ana,
+        &p,
+        "GET",
+        &format!("/api/mail/mailboxes/{inbox}/messages?q=lunar"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page["total"], 1);
+    let m = &page["messages"][0];
+    assert_eq!(m["subject"], "Raport lunar");
+    assert_eq!(m["from"]["address"], "admin@x.org");
+    assert_eq!(m["attachments"], 1);
+    assert_eq!(m["seen"], false);
+    let uid = m["uid"].as_u64().unwrap();
+
+    let (_, full) = call(
+        &ana,
+        &p,
+        "GET",
+        &format!("/api/mail/mailboxes/{inbox}/messages/{uid}"),
+        Value::Null,
+    )
+    .await;
+    assert!(full["text"].as_str().unwrap().contains("raportul e atașat"));
+    assert_eq!(full["attachments"][0]["name"], "raport.txt");
+    let index = full["attachments"][0]["index"].as_u64().unwrap();
+    let res = ana
+        .get(format!(
+            "{}/api/mail/mailboxes/{inbox}/messages/{uid}/attachments/{index}",
+            p.url
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        res.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
+    );
+    assert_eq!(res.text().await.unwrap(), "hello");
+
+    // The admin can't read Ana's folders.
+    let (s, _) = call(
+        &admin,
+        &p,
+        "GET",
+        &format!("/api/mail/mailboxes/{inbox}/messages"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(s, 404);
+
+    // Mark read, reply, and the original shows as answered.
+    let (s, _) = call(
+        &ana,
+        &p,
+        "POST",
+        "/api/mail/flags",
+        json!({ "mailbox_id": inbox, "uids": [uid], "add": ["seen"] }),
+    )
+    .await;
+    assert_eq!(s, 204);
+    let (s, _) = call(
+        &ana,
+        &p,
+        "POST",
+        "/api/mail/send",
+        json!({
+            "to": ["admin@x.org"],
+            "subject": "Re: Raport lunar",
+            "text": "Mulțumesc!",
+            "in_reply_to": { "mailbox_id": inbox, "uid": uid },
+        }),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let (_, page) = call(
+        &ana,
+        &p,
+        "GET",
+        &format!("/api/mail/mailboxes/{inbox}/messages"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page["messages"][0]["seen"], true);
+    assert_eq!(page["messages"][0]["answered"], true);
+    let sent = id_of("sent");
+    let (_, page) = call(
+        &ana,
+        &p,
+        "GET",
+        &format!("/api/mail/mailboxes/{sent}/messages"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page["total"], 1);
+
+    // The admin's reply carries In-Reply-To.
+    let (_, boxes) = call(&admin, &p, "GET", "/api/mail/mailboxes", Value::Null).await;
+    let admin_inbox = boxes["mailboxes"][0]["id"].as_i64().unwrap();
+    let (_, page) = call(
+        &admin,
+        &p,
+        "GET",
+        &format!("/api/mail/mailboxes/{admin_inbox}/messages"),
+        Value::Null,
+    )
+    .await;
+    let reply_uid = page["messages"][0]["uid"].as_u64().unwrap();
+    let raw = admin
+        .get(format!(
+            "{}/api/mail/mailboxes/{admin_inbox}/messages/{reply_uid}/raw",
+            p.url
+        ))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(raw.contains("In-Reply-To: <"), "{raw}");
+
+    // Drafts: save, then replace.
+    let (_, d1) = call(
+        &ana,
+        &p,
+        "POST",
+        "/api/mail/drafts",
+        json!({ "to": ["x@remote.example"], "bcc": ["y@remote.example"], "subject": "ciornă", "text": "1" }),
+    )
+    .await;
+    let (_, d2) = call(
+        &ana,
+        &p,
+        "POST",
+        "/api/mail/drafts",
+        json!({ "to": ["x@remote.example"], "subject": "ciornă", "text": "2", "draft_uid": d1["uid"] }),
+    )
+    .await;
+    assert_ne!(d1["uid"], d2["uid"]);
+    let drafts = id_of("drafts");
+    let (_, page) = call(
+        &ana,
+        &p,
+        "GET",
+        &format!("/api/mail/mailboxes/{drafts}/messages"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["messages"][0]["draft"], true);
+
+    // Move to Archive, delete to Trash, then delete for good.
+    let (_, r) = call(
+        &ana,
+        &p,
+        "POST",
+        "/api/mail/move",
+        json!({ "mailbox_id": inbox, "uids": [uid], "to": archive }),
+    )
+    .await;
+    assert_eq!(r["moved"], 1);
+    let (_, page) = call(
+        &ana,
+        &p,
+        "GET",
+        &format!("/api/mail/mailboxes/{archive}/messages"),
+        Value::Null,
+    )
+    .await;
+    let auid = page["messages"][0]["uid"].as_u64().unwrap();
+    let (_, r) = call(
+        &ana,
+        &p,
+        "POST",
+        "/api/mail/delete",
+        json!({ "mailbox_id": archive, "uids": [auid] }),
+    )
+    .await;
+    assert_eq!(r["deleted_for_good"], false);
+    let (_, page) = call(
+        &ana,
+        &p,
+        "GET",
+        &format!("/api/mail/mailboxes/{trash}/messages"),
+        Value::Null,
+    )
+    .await;
+    let tuid = page["messages"][0]["uid"].as_u64().unwrap();
+    let (_, r) = call(
+        &ana,
+        &p,
+        "POST",
+        "/api/mail/delete",
+        json!({ "mailbox_id": trash, "uids": [tuid] }),
+    )
+    .await;
+    assert_eq!(r["deleted_for_good"], true);
+
+    // Folders: create, rename, refuse special names, delete.
+    let (s, f) = call(
+        &ana,
+        &p,
+        "POST",
+        "/api/mail/mailboxes",
+        json!({ "name": "Proiecte" }),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let fid = f["id"].as_i64().unwrap();
+    let (s, _) = call(
+        &ana,
+        &p,
+        "PATCH",
+        &format!("/api/mail/mailboxes/{fid}"),
+        json!({ "name": "Clienți" }),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let (s, _) = call(
+        &ana,
+        &p,
+        "POST",
+        "/api/mail/mailboxes",
+        json!({ "name": "trash" }),
+    )
+    .await;
+    assert_eq!(s, 409);
+    let (s, _) = call(
+        &ana,
+        &p,
+        "DELETE",
+        &format!("/api/mail/mailboxes/{inbox}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, _) = call(
+        &ana,
+        &p,
+        "DELETE",
+        &format!("/api/mail/mailboxes/{fid}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(s, 204);
+}

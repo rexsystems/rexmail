@@ -339,7 +339,11 @@ async fn serve(config: Config) -> Result<()> {
         limits.auth_failures_per_ip,
         Duration::from_secs(limits.auth_block_seconds),
     ));
-    let queue_wake = Arc::new(tokio::sync::Notify::new());
+    let delivery = Arc::new(rexmail_delivery::Delivery::new(
+        store.clone(),
+        &config.server.hostname,
+    ));
+    let queue_wake = delivery.queue_wake.clone();
     let smtp = Arc::new(rexmail_smtp::SmtpContext {
         store: store.clone(),
         auth: auth.clone(),
@@ -349,8 +353,7 @@ async fn serve(config: Config) -> Result<()> {
         max_recipients: limits.max_recipients,
         timeout: Duration::from_secs(limits.smtp_timeout_seconds),
         max_connections: 1000,
-        queue_wake: queue_wake.clone(),
-        dkim: Arc::new(rexmail_mailauth::Signer::new()),
+        delivery: delivery.clone(),
     });
 
     let mut tasks = tokio::task::JoinSet::new();
@@ -410,6 +413,8 @@ async fn serve(config: Config) -> Result<()> {
             &public_url,
         );
         web.live_cert = Some(live.clone());
+        web.delivery = delivery.clone();
+        web.max_message_size = limits.max_message_size;
         web.listeners = listener_list(&config);
         let app = rexmail_web::router(Arc::new(web));
         let acceptor = rexmail_web::https_config(rexmail_acme::HttpsCerts {

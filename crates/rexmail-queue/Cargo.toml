@@ -21,6 +21,7 @@ workspace = true
 
 [dev-dependencies]
 rexmail-auth = { path = "../rexmail-auth" }
+rexmail-delivery = { path = "../rexmail-delivery" }
 rexmail-mailauth = { path = "../rexmail-mailauth" }
 rexmail-smtp = { path = "../rexmail-smtp" }
 rexmail-tls = { path = "../rexmail-tls" }

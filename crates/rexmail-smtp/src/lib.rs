@@ -15,7 +15,8 @@ mod address;
 pub use address::{Path, parse_path};
 
 use rexmail_auth::{Authenticator, LoginResult, decode_b64_line, decode_sasl_plain};
-use rexmail_store::{Store, domain_of, now, time::rfc5322};
+use rexmail_delivery::{Delivery, Recipient, Route, SubmitError};
+use rexmail_store::Store;
 use rexmail_tls::{MaybeTls, TlsAcceptor, read_line_limited};
 use std::{
     io,
@@ -59,10 +60,8 @@ pub struct SmtpContext {
     pub timeout: Duration,
     /// Most connections handled at once per listener.
     pub max_connections: usize,
-    /// Notified when mail is queued for other servers.
-    pub queue_wake: Arc<tokio::sync::Notify>,
-    /// Signs mail that logged-in users send to other servers.
-    pub dkim: Arc<rexmail_mailauth::Signer>,
+    /// Hands accepted mail to mailboxes and the queue.
+    pub delivery: Arc<Delivery>,
 }
 
 const MAX_COMMAND_LINE: usize = 4096;
@@ -72,7 +71,6 @@ const MAX_DATA_LINE: usize = 64 * 1024;
 const MAX_ERRORS: u32 = 10;
 
 static SESSION_IDS: AtomicU64 = AtomicU64::new(1);
-static MESSAGE_IDS: AtomicU64 = AtomicU64::new(1);
 
 /// Accepts connections on `listener` until it fails.
 pub async fn serve(listener: TcpListener, mode: Mode, ctx: Arc<SmtpContext>) -> io::Result<()> {
@@ -97,12 +95,6 @@ pub async fn serve(listener: TcpListener, mode: Mode, ctx: Arc<SmtpContext>) -> 
             }
         });
     }
-}
-
-#[derive(Debug, Clone)]
-enum Recipient {
-    Local(i64),
-    Remote(String),
 }
 
 struct Session {
@@ -526,34 +518,26 @@ async fn cmd_rcpt(
     let lookup = addr.clone();
     let res = ctx
         .store
-        .run(move |st| -> rexmail_store::Result<(bool, Option<i64>)> {
-            let local = st.is_local_domain(domain_of(&lookup))?;
-            let acc = if local {
-                st.resolve_recipient(&lookup)?
-            } else {
-                None
-            };
-            Ok((local, acc))
-        })
+        .run(move |st| rexmail_delivery::route(st, &lookup))
         .await;
     match res {
         Err(e) => {
             warn!("store error: {e}");
             send(conn, "451 4.3.0 Temporary server error").await
         }
-        Ok((true, Some(account_id))) => {
+        Ok(Route::Local(account_id)) => {
             s.rcpts.push(Recipient::Local(account_id));
             send(conn, "250 2.1.5 OK").await
         }
-        Ok((true, None)) => {
+        Ok(Route::NoSuchUser) => {
             s.errors += 1;
             send(conn, "550 5.1.1 No such user here").await
         }
-        Ok((false, _)) if s.mode.is_submission() && s.auth.is_some() => {
+        Ok(Route::Remote) if s.mode.is_submission() && s.auth.is_some() => {
             s.rcpts.push(Recipient::Remote(addr));
             send(conn, "250 2.1.5 OK").await
         }
-        Ok((false, _)) => {
+        Ok(Route::Remote) => {
             s.errors += 1;
             send(conn, "554 5.7.1 Relay access denied").await
         }
@@ -622,54 +606,6 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
         return send(conn, "552 5.3.4 Message too big").await;
     }
 
-    // Mail from logged-in users: the From header must be theirs too, and
-    // the message gets the Date and Message-ID headers it lacks.
-    let mut sign_as = None;
-    if let Some((account_id, _)) = &s.auth {
-        let facts = rexmail_mailauth::header_facts(&body);
-        let account_id = *account_id;
-        let from = facts.from.clone();
-        let allowed = !from.is_empty()
-            && ctx
-                .store
-                .run(move |st| {
-                    for a in &from {
-                        if !st.may_send_as(account_id, a)? {
-                            return Ok(false);
-                        }
-                    }
-                    Ok::<_, rexmail_store::StoreError>(true)
-                })
-                .await
-                .unwrap_or(false);
-        if !allowed {
-            return send(
-                conn,
-                "550 5.7.1 The From header must show an address you may send as",
-            )
-            .await;
-        }
-        let mut added = String::new();
-        if !facts.has_date {
-            added.push_str(&format!("Date: {}\r\n", rfc5322(now())));
-        }
-        if !facts.has_message_id {
-            added.push_str(&format!(
-                "Message-ID: <{:x}.{:x}.{}@{}>\r\n",
-                now(),
-                s.id,
-                MESSAGE_IDS.fetch_add(1, Ordering::Relaxed),
-                ctx.hostname
-            ));
-        }
-        if !added.is_empty() {
-            let mut with_headers = added.into_bytes();
-            with_headers.extend_from_slice(&body);
-            body = with_headers;
-        }
-        sign_as = facts.from.first().map(|a| domain_of(a).to_owned());
-    }
-
     let tls = conn.get_ref().is_tls();
     let with = match (s.mode.is_submission(), tls, s.esmtp) {
         (true, true, _) => "ESMTPSA",
@@ -678,39 +614,39 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
         (false, false, true) => "ESMTP",
         (false, false, false) => "SMTP",
     };
-    let ts = now();
-    let received = format!(
-        "Received: from {} ({}) by {} with {} id {:x}{:x}; {}\r\n",
-        s.helo.as_deref().unwrap_or("unknown"),
-        s.peer.ip(),
-        ctx.hostname,
-        with,
-        ts,
-        s.id,
-        rfc5322(ts)
-    );
     let session = s.id;
-    let signer = ctx.dkim.clone();
+    let received = ctx.delivery.received(
+        &format!(
+            "{} ({})",
+            s.helo.as_deref().unwrap_or("unknown"),
+            s.peer.ip()
+        ),
+        with,
+        session,
+    );
+    let account = s.auth.as_ref().map(|(id, _)| *id);
+    let delivery = ctx.delivery.clone();
     let res = ctx
         .store
         .run(move |st| {
-            // DKIM only matters to other servers, so only mail leaving
-            // this server is signed.
-            let has_remote = rcpts.iter().any(|r| matches!(r, Recipient::Remote(_)));
-            let signature = match (&sign_as, has_remote) {
-                (Some(domain), true) => signer
-                    .sign(st, domain, &body)
-                    .map_err(|e| rexmail_store::StoreError::Invalid(e.to_string()))?,
-                _ => Vec::new(),
+            // Mail from logged-in users: the From header must be theirs
+            // too, and the message gets the Date and Message-ID headers it
+            // lacks.
+            let (body, sign_as) = match account {
+                Some(id) => {
+                    let p = delivery.prepare(st, id, body, session)?;
+                    (p.message, p.sign_as)
+                }
+                None => (body, None),
             };
-            let mut outbound = Vec::with_capacity(received.len() + signature.len() + body.len());
-            outbound.extend_from_slice(received.as_bytes());
-            outbound.extend_from_slice(&signature);
-            outbound.extend_from_slice(&body);
-            let mut local = format!("Return-Path: <{mail_from}>\r\n").into_bytes();
-            local.extend_from_slice(received.as_bytes());
-            local.extend_from_slice(&body);
-            deliver(st, &mail_from, &rcpts, &local, &outbound)
+            Ok::<_, SubmitError>(delivery.finish(
+                st,
+                &mail_from,
+                &rcpts,
+                &received,
+                &body,
+                sign_as.as_deref(),
+            )?)
         })
         .await;
     match res {
@@ -723,48 +659,16 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
             );
             send(conn, "250 2.0.0 OK: message accepted").await
         }
+        Err(SubmitError::FromNotAllowed) => {
+            send(
+                conn,
+                "550 5.7.1 The From header must show an address you may send as",
+            )
+            .await
+        }
         Err(e) => {
             warn!(session, "delivery failed: {e}");
             send(conn, "451 4.3.0 Temporary server error, try again later").await
         }
     }
-}
-
-/// Stores the message for local recipients and queues it for remote ones.
-fn deliver(
-    st: &Store,
-    mail_from: &str,
-    rcpts: &[Recipient],
-    local: &[u8],
-    outbound: &[u8],
-) -> rexmail_store::Result<(usize, usize)> {
-    let mut accounts: Vec<i64> = Vec::new();
-    let mut remote: Vec<&str> = Vec::new();
-    for r in rcpts {
-        match r {
-            Recipient::Local(id) => {
-                if !accounts.contains(id) {
-                    accounts.push(*id);
-                }
-            }
-            Recipient::Remote(a) => {
-                if !remote.contains(&a.as_str()) {
-                    remote.push(a);
-                }
-            }
-        }
-    }
-    if !accounts.is_empty() {
-        let blob = st.put_blob(local)?;
-        for id in &accounts {
-            st.deliver_to_inbox(*id, &blob, local.len() as u32)?;
-        }
-    }
-    if !remote.is_empty() {
-        let blob = st.put_blob(outbound)?;
-        for r in &remote {
-            st.enqueue(mail_from, r, &blob)?;
-        }
-    }
-    Ok((accounts.len(), remote.len()))
 }

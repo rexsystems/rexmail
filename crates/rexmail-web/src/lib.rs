@@ -21,6 +21,7 @@ mod admin;
 mod assets;
 mod auth;
 mod error;
+mod mail;
 mod me;
 mod server;
 mod session;
@@ -30,7 +31,7 @@ pub use server::{http_redirect, https_config, serve_https};
 
 use axum::{
     Router,
-    extract::Request,
+    extract::{DefaultBodyLimit, Request},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -60,6 +61,10 @@ pub struct WebContext {
     /// The listeners, to show on the overview.
     pub listeners: Vec<(String, SocketAddr)>,
     pub started: Instant,
+    /// Hands mail sent from the webmail to mailboxes and the queue.
+    pub delivery: Arc<rexmail_delivery::Delivery>,
+    /// Largest message the webmail may send, in bytes.
+    pub max_message_size: usize,
     webauthn: Option<Webauthn>,
     pending: Mutex<Pending>,
 }
@@ -117,9 +122,12 @@ impl WebContext {
         if webauthn.is_none() {
             tracing::warn!("passkeys are off: {public_url} isn't an address they can be tied to");
         }
+        let delivery = Arc::new(rexmail_delivery::Delivery::new(store.clone(), hostname));
         WebContext {
             store,
             auth,
+            delivery,
+            max_message_size: 25 * 1024 * 1024,
             hostname: hostname.to_owned(),
             public_url: public_url.to_owned(),
             live_cert: None,
@@ -190,6 +198,33 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/aliases", get(admin::aliases).post(admin::add_alias))
         .route("/aliases/{address}", delete(admin::delete_alias))
         .route("/audit", get(admin::audit))
+        .route("/mail/identities", get(mail::get_identities))
+        .route(
+            "/mail/mailboxes",
+            get(mail::mailboxes).post(mail::create_mailbox),
+        )
+        .route(
+            "/mail/mailboxes/{id}",
+            patch(mail::rename_mailbox).delete(mail::delete_mailbox),
+        )
+        .route("/mail/mailboxes/{id}/messages", get(mail::messages))
+        .route("/mail/mailboxes/{id}/messages/{uid}", get(mail::message))
+        .route("/mail/mailboxes/{id}/messages/{uid}/raw", get(mail::raw))
+        .route(
+            "/mail/mailboxes/{id}/messages/{uid}/attachments/{index}",
+            get(mail::attachment),
+        )
+        .route("/mail/flags", post(mail::set_flags))
+        .route("/mail/move", post(mail::move_messages))
+        .route("/mail/delete", post(mail::delete_messages))
+        .route(
+            "/mail/send",
+            post(mail::send).layer(DefaultBodyLimit::max(COMPOSE_LIMIT)),
+        )
+        .route(
+            "/mail/drafts",
+            post(mail::save_draft).layer(DefaultBodyLimit::max(COMPOSE_LIMIT)),
+        )
         .fallback(|| async { error::ApiError::not_found("this API address") })
         .layer(middleware::from_fn(api_guard));
     Router::new()
@@ -198,6 +233,9 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .layer(middleware::from_fn(security_headers))
         .with_state(ctx)
 }
+
+/// Largest compose request: attachments travel as base64 in JSON.
+const COMPOSE_LIMIT: usize = 36 * 1024 * 1024;
 
 /// Writes must come from the panel itself: they carry `X-Rexmail` and, if
 /// the browser says where it is, the same origin. API answers are never

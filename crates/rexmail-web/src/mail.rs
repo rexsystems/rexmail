@@ -1,0 +1,1287 @@
+//! The webmail: folders, message lists, reading, flags, moving, drafts and
+//! sending, for whoever is signed in.
+//!
+//! Mail is untrusted HTML. It is cleaned here with ammonia (no scripts, no
+//! event handlers, no forms) and the panel shows it inside a shadow root,
+//! under the page's Content-Security-Policy, which blocks every image and
+//! style that would load from another server. Pictures sent inside the
+//! message (`cid:`) are turned into `data:` addresses so they still show.
+
+use crate::{
+    WebContext,
+    error::{ApiError, ApiResult},
+    session::User,
+};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use base64::Engine;
+use mail_parser::{Address, AddressList, MessageParser, MessagePart, MessageRef};
+use rexmail_delivery::SubmitError;
+use rexmail_store::{ListFilter, Mailbox, Store, StoreError, Summary, normalize_address, now};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+/// Folders every account has, in the order the webmail lists them.
+const SPECIAL: &[(&str, &str)] = &[
+    ("INBOX", "inbox"),
+    ("Drafts", "drafts"),
+    ("Sent", "sent"),
+    ("Archive", "archive"),
+    ("Junk", "junk"),
+    ("Trash", "trash"),
+];
+
+/// How much text a summary keeps for searching.
+const SEARCH_TEXT: usize = 32 * 1024;
+/// Largest picture inlined as a `data:` address.
+const MAX_INLINE_IMAGE: usize = 2 * 1024 * 1024;
+/// Most messages one list page may hold.
+const MAX_PAGE: usize = 200;
+
+fn role_of(name: &str) -> Option<&'static str> {
+    SPECIAL
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, r)| *r)
+}
+
+/// A folder of the signed-in account, or 404.
+fn own_mailbox(st: &Store, account_id: i64, id: i64) -> ApiResult<Mailbox> {
+    match st.mailbox_by_id(id)? {
+        Some(m) if m.account_id == account_id => Ok(m),
+        _ => Err(ApiError::not_found("folder")),
+    }
+}
+
+fn special_mailbox(st: &Store, account_id: i64, name: &str) -> ApiResult<Mailbox> {
+    if let Some(m) = st.mailbox(account_id, name)? {
+        return Ok(m);
+    }
+    Ok(st.create_mailbox(account_id, name)?)
+}
+
+// ---------------------------------------------------------------- parsing
+
+fn clip(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn one_line(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for c in s.chars() {
+        if c.is_whitespace() {
+            space = !out.is_empty();
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        out.push(c);
+        if out.chars().count() >= max_chars {
+            break;
+        }
+    }
+    out
+}
+
+/// Text of a message for previews and search: the text part, or the HTML
+/// part with its tags taken out.
+fn plain_text(msg: &MessageRef<'_>) -> String {
+    if let Some(t) = msg.body_text(0) {
+        return t.into_owned();
+    }
+    if let Some(h) = msg.body_html(0) {
+        return html_to_text(&h);
+    }
+    String::new()
+}
+
+fn html_to_text(html: &str) -> String {
+    let cleaned = ammonia::Builder::empty()
+        .clean_content_tags(["style", "script", "head", "title"].into_iter().collect())
+        .clean(html)
+        .to_string();
+    let mut out = String::with_capacity(cleaned.len());
+    for part in cleaned.split('&') {
+        if out.is_empty() && !cleaned.starts_with('&') {
+            out.push_str(part);
+            continue;
+        }
+        let decoded = [
+            ("amp;", "&"),
+            ("lt;", "<"),
+            ("gt;", ">"),
+            ("quot;", "\""),
+            ("#39;", "'"),
+            ("nbsp;", " "),
+        ]
+        .iter()
+        .find_map(|(e, r)| part.strip_prefix(e).map(|rest| format!("{r}{rest}")));
+        match decoded {
+            Some(d) => out.push_str(&d),
+            None => {
+                out.push('&');
+                out.push_str(part);
+            }
+        }
+    }
+    out
+}
+
+struct Person {
+    name: String,
+    address: String,
+}
+
+fn people(list: Option<AddressList<'_>>) -> Vec<Person> {
+    let Some(list) = list else { return Vec::new() };
+    list.mailboxes()
+        .map(|m| Person {
+            name: m.name().unwrap_or_default().to_owned(),
+            address: m.address().unwrap_or_default().to_owned(),
+        })
+        .collect()
+}
+
+fn people_json(p: &[Person]) -> Value {
+    Value::Array(
+        p.iter()
+            .map(|p| json!({ "name": p.name, "address": p.address }))
+            .collect(),
+    )
+}
+
+fn people_text(p: &[Person]) -> String {
+    p.iter()
+        .map(|p| {
+            if p.name.is_empty() {
+                p.address.clone()
+            } else {
+                p.name.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What the list shows about a raw message.
+pub fn summarize(raw: &[u8]) -> Summary {
+    let Some(parsed) = MessageParser::default().parse(raw) else {
+        return Summary {
+            subject: String::new(),
+            preview: one_line(&String::from_utf8_lossy(clip_bytes(raw, 400)), 160),
+            ..Default::default()
+        };
+    };
+    let msg = parsed.root();
+    let from = people(msg.from());
+    let mut to = people(msg.to());
+    to.extend(people(msg.cc()));
+    let subject = msg.subject().unwrap_or_default().to_owned();
+    let text = plain_text(&msg);
+    let preview = one_line(&text, 160);
+    let (from_name, from_addr) = from
+        .first()
+        .map(|p| (p.name.clone(), p.address.clone()))
+        .unwrap_or_default();
+    let mut search = format!(
+        "{subject}\n{from_name} {from_addr}\n{}\n{}\n",
+        people_text(&to),
+        to.iter()
+            .map(|p| p.address.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    search.push_str(clip(&text, SEARCH_TEXT));
+    Summary {
+        subject,
+        from_name,
+        from_addr,
+        recipients: people_text(&to),
+        sent_at: msg.date().map(|d| d.to_timestamp()),
+        preview,
+        attachments: msg.attachments().filter(|p| !p.is_inline()).count() as u32,
+        search: search.to_lowercase(),
+    }
+}
+
+fn clip_bytes(b: &[u8], n: usize) -> &[u8] {
+    &b[..b.len().min(n)]
+}
+
+/// Fills in missing summaries for a folder.
+fn fill_summaries(st: &Store, mailbox_id: i64) -> ApiResult<()> {
+    loop {
+        let blobs = st.blobs_without_summary(mailbox_id, 200)?;
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        for blob in blobs {
+            let s = match st.read_blob(&blob) {
+                Ok(raw) => summarize(&raw),
+                Err(e) => {
+                    tracing::warn!("cannot read message {blob}: {e}");
+                    Summary {
+                        subject: "(this message could not be read)".into(),
+                        ..Default::default()
+                    }
+                }
+            };
+            st.put_summary(&blob, &s)?;
+        }
+    }
+}
+
+/// Cleans mail HTML for showing in the panel. Returns the HTML and how
+/// many pictures from other servers were left out.
+pub fn clean_html(html: &str, inline: HashMap<String, String>) -> (String, usize) {
+    let blocked = Arc::new(AtomicUsize::new(0));
+    let counter = blocked.clone();
+    let inline = Arc::new(inline);
+    let mut b = ammonia::Builder::default();
+    b.add_tags(["style", "center", "font"])
+        .rm_clean_content_tags(["style"])
+        .add_generic_attributes([
+            "style",
+            "class",
+            "align",
+            "valign",
+            "width",
+            "height",
+            "bgcolor",
+            "color",
+            "border",
+            "cellpadding",
+            "cellspacing",
+            "dir",
+        ])
+        .add_tag_attributes("font", ["face", "size", "color"])
+        .add_url_schemes(["data", "cid"])
+        .link_rel(Some("noopener noreferrer nofollow"))
+        .set_tag_attribute_value("a", "target", "_blank")
+        .attribute_filter(move |element, attribute, value| {
+            let v = value.trim();
+            let lower = v.to_ascii_lowercase();
+            if element == "img" && attribute == "src" {
+                if let Some(id) = lower.strip_prefix("cid:") {
+                    return inline.get(id).map(|d| Cow::Owned(d.clone()));
+                }
+                if lower.starts_with("data:image/") {
+                    return Some(Cow::Borrowed(value));
+                }
+                if lower.starts_with("http:")
+                    || lower.starts_with("https:")
+                    || lower.starts_with("//")
+                {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+                return None;
+            }
+            if attribute == "srcset" {
+                counter.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            if lower.starts_with("data:") || lower.starts_with("cid:") {
+                return None;
+            }
+            Some(Cow::Borrowed(value))
+        });
+    let out = b.clean(html).to_string();
+    (out, blocked.load(Ordering::Relaxed))
+}
+
+// ---------------------------------------------------------------- folders
+
+pub async fn mailboxes(State(ctx): State<Arc<WebContext>>, user: User) -> ApiResult<Json<Value>> {
+    let st = &ctx.store;
+    let account = user.info.id;
+    for (name, _) in SPECIAL {
+        special_mailbox(st, account, name)?;
+    }
+    let counts: HashMap<i64, (u64, u64)> = st
+        .mailbox_counts(account)?
+        .into_iter()
+        .map(|c| (c.mailbox_id, (c.total, c.unread)))
+        .collect();
+    let mut list = st.mailboxes(account)?;
+    list.sort_by_key(|m| {
+        let rank = SPECIAL
+            .iter()
+            .position(|(n, _)| n.eq_ignore_ascii_case(&m.name))
+            .unwrap_or(SPECIAL.len());
+        (rank, m.name.to_lowercase())
+    });
+    let out: Vec<Value> = list
+        .iter()
+        .map(|m| {
+            let (total, unread) = counts.get(&m.id).copied().unwrap_or_default();
+            json!({
+                "id": m.id,
+                "name": m.name,
+                "role": role_of(&m.name),
+                "total": total,
+                "unread": unread,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "mailboxes": out })))
+}
+
+#[derive(Deserialize)]
+pub struct FolderName {
+    name: String,
+}
+
+fn check_folder_name(name: &str) -> ApiResult<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err(ApiError::bad_request(
+            "a folder name needs 1 to 100 characters",
+        ));
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '/' | '*' | '%' | '"' | '\\'))
+    {
+        return Err(ApiError::bad_request(
+            "a folder name can't have / * % \" or \\ in it",
+        ));
+    }
+    if role_of(name).is_some() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!("{name} already exists"),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+pub async fn create_mailbox(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(body): Json<FolderName>,
+) -> ApiResult<Json<Value>> {
+    let name = check_folder_name(&body.name)?;
+    let m = ctx.store.create_mailbox(user.info.id, &name)?;
+    Ok(Json(json!({ "id": m.id, "name": m.name })))
+}
+
+pub async fn rename_mailbox(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path(id): Path<i64>,
+    Json(body): Json<FolderName>,
+) -> ApiResult<Json<Value>> {
+    let m = own_mailbox(&ctx.store, user.info.id, id)?;
+    if role_of(&m.name).is_some() {
+        return Err(ApiError::bad_request("this folder can't be renamed"));
+    }
+    let name = check_folder_name(&body.name)?;
+    ctx.store.rename_mailbox(user.info.id, &m.name, &name)?;
+    Ok(Json(json!({ "id": m.id, "name": name })))
+}
+
+pub async fn delete_mailbox(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    let m = own_mailbox(&ctx.store, user.info.id, id)?;
+    if role_of(&m.name).is_some() {
+        return Err(ApiError::bad_request("this folder can't be deleted"));
+    }
+    ctx.store.delete_mailbox(user.info.id, &m.name)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------- lists
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    #[serde(default)]
+    offset: usize,
+    limit: Option<usize>,
+    q: Option<String>,
+    #[serde(default)]
+    unread: bool,
+    #[serde(default)]
+    flagged: bool,
+}
+
+fn has_flag(flags: &[String], f: &str) -> bool {
+    flags.iter().any(|x| x.eq_ignore_ascii_case(f))
+}
+
+pub async fn messages(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path(id): Path<i64>,
+    Query(q): Query<ListQuery>,
+) -> ApiResult<Json<Value>> {
+    let account = user.info.id;
+    let limit = q.limit.unwrap_or(50).clamp(1, MAX_PAGE);
+    let filter = ListFilter {
+        query: q.q.filter(|s| !s.trim().is_empty()),
+        unread_only: q.unread,
+        flagged_only: q.flagged,
+    };
+    let offset = q.offset;
+    let (total, page) = ctx
+        .store
+        .run(move |st| -> ApiResult<_> {
+            own_mailbox(st, account, id)?;
+            fill_summaries(st, id)?;
+            Ok(st.list_messages(id, &filter, offset, limit)?)
+        })
+        .await?;
+    let items: Vec<Value> = page
+        .into_iter()
+        .map(|m| {
+            let f = &m.meta.flags;
+            json!({
+                "uid": m.meta.uid,
+                "subject": m.summary.subject,
+                "from": { "name": m.summary.from_name, "address": m.summary.from_addr },
+                "recipients": m.summary.recipients,
+                "date": m.summary.sent_at.unwrap_or(m.meta.internal_date),
+                "received": m.meta.internal_date,
+                "preview": m.summary.preview,
+                "size": m.meta.size,
+                "attachments": m.summary.attachments,
+                "seen": has_flag(f, "\\Seen"),
+                "flagged": has_flag(f, "\\Flagged"),
+                "answered": has_flag(f, "\\Answered"),
+                "draft": has_flag(f, "\\Draft"),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "total": total, "messages": items })))
+}
+
+// ---------------------------------------------------------------- reading
+
+fn load(
+    st: &Store,
+    account: i64,
+    mailbox: i64,
+    uid: u32,
+) -> ApiResult<(rexmail_store::MessageMeta, Vec<u8>)> {
+    own_mailbox(st, account, mailbox)?;
+    let meta = st
+        .message_by_uid(mailbox, uid)?
+        .ok_or_else(|| ApiError::not_found("message"))?;
+    let raw = st.read_blob(&meta.blob)?;
+    Ok((meta, raw))
+}
+
+fn part_type(p: &MessagePart<'_>) -> String {
+    p.content_type()
+        .map(|c| match c.subtype() {
+            Some(s) => format!("{}/{}", c.ctype(), s),
+            None => c.ctype().to_owned(),
+        })
+        .unwrap_or_else(|| "application/octet-stream".into())
+        .to_ascii_lowercase()
+}
+
+pub async fn message(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path((mailbox, uid)): Path<(i64, u32)>,
+) -> ApiResult<Json<Value>> {
+    let account = user.info.id;
+    let (meta, raw) = ctx
+        .store
+        .run(move |st| load(st, account, mailbox, uid))
+        .await?;
+    let out = tokio::task::spawn_blocking(move || render(&meta, &raw))
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(out))
+}
+
+fn render(meta: &rexmail_store::MessageMeta, raw: &[u8]) -> Value {
+    let f = &meta.flags;
+    let base = json!({
+        "uid": meta.uid,
+        "mailbox_id": meta.mailbox_id,
+        "size": meta.size,
+        "received": meta.internal_date,
+        "seen": has_flag(f, "\\Seen"),
+        "flagged": has_flag(f, "\\Flagged"),
+        "answered": has_flag(f, "\\Answered"),
+        "draft": has_flag(f, "\\Draft"),
+    });
+    let Some(parsed) = MessageParser::default().parse(raw) else {
+        let mut v = base;
+        v["subject"] = json!("");
+        v["text"] = json!(String::from_utf8_lossy(raw));
+        v["attachments"] = json!([]);
+        return v;
+    };
+    let msg = parsed.root();
+    let mut inline: HashMap<String, String> = HashMap::new();
+    let mut attachments = Vec::new();
+    for (i, p) in msg.attachments().enumerate() {
+        let ctype = part_type(&p);
+        let data = p.decoded();
+        if let Some(cid) = p.content_id()
+            && ctype.starts_with("image/")
+            && data.len() <= MAX_INLINE_IMAGE
+        {
+            let cid = cid.trim_matches(['<', '>']).to_ascii_lowercase();
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
+            inline.insert(cid, format!("data:{ctype};base64,{b64}"));
+            if p.is_inline() {
+                continue;
+            }
+        }
+        attachments.push(json!({
+            "index": i,
+            "name": p.attachment_name().unwrap_or("attachment"),
+            "type": ctype,
+            "size": data.len(),
+        }));
+    }
+    let (html, blocked) = match msg.body_html(0) {
+        Some(h)
+            if msg
+                .html_body()
+                .next()
+                .is_some_and(|p| p.is_content_type("text", "html")) =>
+        {
+            let (h, n) = clean_html(&h, inline);
+            (Some(h), n)
+        }
+        _ => (None, 0),
+    };
+    let text = msg.body_text(0).map(|t| t.into_owned());
+    let unsubscribe = msg.list_unsubscribe().and_then(|l| {
+        l.iter().find_map(|a| match a {
+            Address::Mailbox(m) => m.address().map(str::to_owned),
+            _ => None,
+        })
+    });
+    let mut v = base;
+    v["subject"] = json!(msg.subject().unwrap_or_default());
+    v["from"] = people_json(&people(msg.from()));
+    v["to"] = people_json(&people(msg.to()));
+    v["cc"] = people_json(&people(msg.cc()));
+    v["bcc"] = people_json(&people(msg.bcc()));
+    v["reply_to"] = people_json(&people(msg.reply_to()));
+    v["date"] = json!(
+        msg.date()
+            .map(|d| d.to_timestamp())
+            .unwrap_or(meta.internal_date)
+    );
+    v["message_id"] = json!(msg.message_id());
+    v["html"] = json!(html);
+    v["text"] = json!(text);
+    v["blocked_images"] = json!(blocked);
+    v["attachments"] = Value::Array(attachments);
+    v["unsubscribe"] = json!(unsubscribe);
+    v
+}
+
+/// Types a browser could run or show as a page; these are always sent as
+/// plain downloads.
+fn risky_type(t: &str) -> bool {
+    t.contains("html")
+        || t.contains("xml")
+        || t.contains("svg")
+        || t.contains("javascript")
+        || t.contains("ecmascript")
+        || t == "application/pdf"
+}
+
+fn download(data: Vec<u8>, ctype: &str, name: &str) -> Response {
+    let ctype = if risky_type(ctype) || HeaderValue::from_str(ctype).is_err() {
+        "application/octet-stream"
+    } else {
+        ctype
+    };
+    // RFC 6266: an ASCII fallback plus the UTF-8 name.
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    let disposition = format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}");
+    let mut res = data.into_response();
+    let h = res.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(ctype)
+            .unwrap_or(HeaderValue::from_static("application/octet-stream")),
+    );
+    if let Ok(v) = HeaderValue::from_str(&disposition) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    h.insert(
+        "content-security-policy",
+        HeaderValue::from_static("sandbox; default-src 'none'"),
+    );
+    res
+}
+
+pub async fn attachment(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path((mailbox, uid, index)): Path<(i64, u32, usize)>,
+) -> ApiResult<Response> {
+    let account = user.info.id;
+    let (_, raw) = ctx
+        .store
+        .run(move |st| load(st, account, mailbox, uid))
+        .await?;
+    let parsed = MessageParser::default()
+        .parse(&raw)
+        .ok_or_else(|| ApiError::not_found("attachment"))?;
+    let msg = parsed.root();
+    let p = msg
+        .attachments()
+        .nth(index)
+        .ok_or_else(|| ApiError::not_found("attachment"))?;
+    let name = p.attachment_name().unwrap_or("attachment").to_owned();
+    let ctype = part_type(&p);
+    Ok(download(p.decoded().into_owned(), &ctype, &name))
+}
+
+pub async fn raw(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path((mailbox, uid)): Path<(i64, u32)>,
+) -> ApiResult<Response> {
+    let account = user.info.id;
+    let (_, raw) = ctx
+        .store
+        .run(move |st| load(st, account, mailbox, uid))
+        .await?;
+    Ok(download(
+        raw,
+        "message/rfc822",
+        &format!("message-{uid}.eml"),
+    ))
+}
+
+// ---------------------------------------------------------------- changes
+
+#[derive(Deserialize)]
+pub struct FlagChange {
+    mailbox_id: i64,
+    uids: Vec<u32>,
+    #[serde(default)]
+    add: Vec<String>,
+    #[serde(default)]
+    remove: Vec<String>,
+}
+
+fn flag_name(f: &str) -> ApiResult<&'static str> {
+    Ok(match f {
+        "seen" => "\\Seen",
+        "flagged" => "\\Flagged",
+        "answered" => "\\Answered",
+        _ => return Err(ApiError::bad_request(format!("unknown flag {f}"))),
+    })
+}
+
+fn check_uids(uids: &[u32]) -> ApiResult<()> {
+    if uids.is_empty() || uids.len() > 5000 {
+        return Err(ApiError::bad_request("pick between 1 and 5000 messages"));
+    }
+    Ok(())
+}
+
+pub async fn set_flags(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(body): Json<FlagChange>,
+) -> ApiResult<StatusCode> {
+    check_uids(&body.uids)?;
+    let add = body
+        .add
+        .iter()
+        .map(|f| flag_name(f))
+        .collect::<ApiResult<Vec<_>>>()?;
+    let remove = body
+        .remove
+        .iter()
+        .map(|f| flag_name(f))
+        .collect::<ApiResult<Vec<_>>>()?;
+    let account = user.info.id;
+    ctx.store
+        .run(move |st| -> ApiResult<()> {
+            own_mailbox(st, account, body.mailbox_id)?;
+            let changes: Vec<(u32, Vec<String>)> = st
+                .messages(body.mailbox_id)?
+                .into_iter()
+                .filter(|m| body.uids.contains(&m.uid))
+                .map(|m| {
+                    let mut flags: Vec<String> = m
+                        .flags
+                        .into_iter()
+                        .filter(|f| !remove.iter().any(|r| r.eq_ignore_ascii_case(f)))
+                        .collect();
+                    for a in &add {
+                        if !has_flag(&flags, a) {
+                            flags.push((*a).to_owned());
+                        }
+                    }
+                    (m.uid, flags)
+                })
+                .collect();
+            st.set_flags_many(body.mailbox_id, &changes)?;
+            Ok(())
+        })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct MoveRequest {
+    mailbox_id: i64,
+    uids: Vec<u32>,
+    to: i64,
+}
+
+pub async fn move_messages(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(body): Json<MoveRequest>,
+) -> ApiResult<Json<Value>> {
+    check_uids(&body.uids)?;
+    let account = user.info.id;
+    let moved = ctx
+        .store
+        .run(move |st| -> ApiResult<usize> {
+            own_mailbox(st, account, body.mailbox_id)?;
+            own_mailbox(st, account, body.to)?;
+            if body.to == body.mailbox_id {
+                return Ok(0);
+            }
+            Ok(st
+                .move_messages(body.mailbox_id, &body.uids, body.to)?
+                .len())
+        })
+        .await?;
+    Ok(Json(json!({ "moved": moved })))
+}
+
+#[derive(Deserialize)]
+pub struct DeleteRequest {
+    mailbox_id: i64,
+    uids: Vec<u32>,
+}
+
+/// Moves messages to Trash; in Trash, deletes them for good.
+pub async fn delete_messages(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(body): Json<DeleteRequest>,
+) -> ApiResult<Json<Value>> {
+    check_uids(&body.uids)?;
+    let account = user.info.id;
+    let (n, gone) = ctx
+        .store
+        .run(move |st| -> ApiResult<(usize, bool)> {
+            let from = own_mailbox(st, account, body.mailbox_id)?;
+            let trash = special_mailbox(st, account, "Trash")?;
+            if from.id != trash.id {
+                return Ok((
+                    st.move_messages(from.id, &body.uids, trash.id)?.len(),
+                    false,
+                ));
+            }
+            let changes: Vec<(u32, Vec<String>)> = st
+                .messages(from.id)?
+                .into_iter()
+                .filter(|m| body.uids.contains(&m.uid))
+                .map(|m| {
+                    let mut f = m.flags;
+                    f.push("\\Deleted".into());
+                    (m.uid, f)
+                })
+                .collect();
+            st.set_flags_many(from.id, &changes)?;
+            Ok((st.expunge(from.id, Some(&body.uids))?.len(), true))
+        })
+        .await?;
+    Ok(Json(json!({ "count": n, "deleted_for_good": gone })))
+}
+
+// ---------------------------------------------------------------- writing
+
+#[derive(Deserialize)]
+pub struct Upload {
+    name: String,
+    #[serde(rename = "type")]
+    ctype: String,
+    /// Base64.
+    data: String,
+}
+
+#[derive(Deserialize)]
+pub struct Reference {
+    mailbox_id: i64,
+    uid: u32,
+}
+
+#[derive(Deserialize)]
+pub struct Compose {
+    /// Which of the account's addresses to send from; the account's own by
+    /// default.
+    from: Option<String>,
+    #[serde(default)]
+    to: Vec<String>,
+    #[serde(default)]
+    cc: Vec<String>,
+    #[serde(default)]
+    bcc: Vec<String>,
+    #[serde(default)]
+    subject: String,
+    #[serde(default)]
+    text: String,
+    html: Option<String>,
+    #[serde(default)]
+    attachments: Vec<Upload>,
+    /// The message this answers or forwards.
+    in_reply_to: Option<Reference>,
+    /// The draft this replaces, removed once the message is sent or saved.
+    draft_uid: Option<u32>,
+    /// A message whose attachments go along, when forwarding.
+    forward_from: Option<Reference>,
+}
+
+/// `Name <a@b>` or `a@b` into a name and a checked address.
+fn parse_recipient(s: &str) -> ApiResult<(String, String)> {
+    let s = s.trim();
+    let (name, addr) = match (s.rfind('<'), s.ends_with('>')) {
+        (Some(i), true) => (
+            s[..i].trim().trim_matches('"').trim(),
+            &s[i + 1..s.len() - 1],
+        ),
+        _ => ("", s),
+    };
+    let addr = normalize_address(addr)
+        .map_err(|_| ApiError::bad_request(format!("{s} is not an email address")))?;
+    Ok((name.to_owned(), addr))
+}
+
+fn parse_list(list: &[String]) -> ApiResult<Vec<(String, String)>> {
+    list.iter()
+        .flat_map(|s| s.split([',', ';']))
+        .filter(|s| !s.trim().is_empty())
+        .map(parse_recipient)
+        .collect()
+}
+
+/// The addresses an account may send as: its own and its aliases.
+fn identities(st: &Store, address: &str) -> ApiResult<Vec<String>> {
+    let mut out = vec![address.to_owned()];
+    for a in st.aliases()? {
+        if a.target == address && !a.address.starts_with('@') {
+            out.push(a.address);
+        }
+    }
+    Ok(out)
+}
+
+pub async fn get_identities(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+) -> ApiResult<Json<Value>> {
+    let list = identities(&ctx.store, &user.info.address)?;
+    Ok(Json(json!({
+        "display_name": user.info.display_name,
+        "addresses": list,
+    })))
+}
+
+struct Built {
+    raw: Vec<u8>,
+    rcpts: Vec<String>,
+    message_id: String,
+}
+
+/// Attachments of a message, decoded: name, type and bytes.
+type Files = Vec<(String, String, Vec<u8>)>;
+
+fn attachments_of(st: &Store, account: i64, r: &Reference) -> ApiResult<Files> {
+    let (_, raw) = load(st, account, r.mailbox_id, r.uid)?;
+    let Some(parsed) = MessageParser::default().parse(&raw) else {
+        return Ok(Vec::new());
+    };
+    let msg = parsed.root();
+    Ok(msg
+        .attachments()
+        .filter(|p| !p.is_inline() || p.content_id().is_none())
+        .map(|p| {
+            (
+                p.attachment_name().unwrap_or("attachment").to_owned(),
+                part_type(&p),
+                p.decoded().into_owned(),
+            )
+        })
+        .collect())
+}
+
+fn build(
+    ctx: &WebContext,
+    user: &User,
+    c: &Compose,
+    reply: Option<(Option<String>, Vec<String>)>,
+) -> ApiResult<Built> {
+    use mail_builder::{MessageBuilder, headers::address::Address};
+    let from_addr = match &c.from {
+        Some(f) => {
+            normalize_address(f).map_err(|_| ApiError::bad_request("pick a valid sender"))?
+        }
+        None => user.info.address.clone(),
+    };
+    if !identities(&ctx.store, &user.info.address)?.contains(&from_addr) {
+        return Err(ApiError::bad_request("you can't send as that address"));
+    }
+    let to = parse_list(&c.to)?;
+    let cc = parse_list(&c.cc)?;
+    let bcc = parse_list(&c.bcc)?;
+    if c.subject.chars().count() > 998 {
+        return Err(ApiError::bad_request("the subject is too long"));
+    }
+    let message_id = ctx.delivery.message_id(user.info.id as u64);
+    let addr = |l: &[(String, String)]| -> Address<'static> {
+        Address::new_list(
+            l.iter()
+                .map(|(n, a)| {
+                    if n.is_empty() {
+                        Address::from(a.clone())
+                    } else {
+                        Address::from((n.clone(), a.clone()))
+                    }
+                })
+                .collect(),
+        )
+    };
+    let from: Address<'static> = if user.info.display_name.is_empty() {
+        Address::from(from_addr.clone())
+    } else {
+        Address::from((user.info.display_name.clone(), from_addr.clone()))
+    };
+    let mut b = MessageBuilder::new()
+        .from(from)
+        .subject(c.subject.clone())
+        .message_id(message_id.trim_matches(['<', '>']).to_owned())
+        .date(now())
+        .text_body(c.text.replace("\r\n", "\n").replace('\n', "\r\n"));
+    if !to.is_empty() {
+        b = b.to(addr(&to));
+    }
+    if !cc.is_empty() {
+        b = b.cc(addr(&cc));
+    }
+    if let Some(html) = &c.html {
+        b = b.html_body(html.clone());
+    }
+    if let Some((in_reply_to, references)) = reply {
+        if let Some(id) = in_reply_to {
+            b = b.in_reply_to(id);
+        }
+        if !references.is_empty() {
+            b = b.references(references);
+        }
+    }
+    b = b.header(
+        "User-Agent",
+        mail_builder::headers::text::Text::new("rexmail"),
+    );
+    let mut total = 0usize;
+    if let Some(r) = &c.forward_from {
+        for (name, ctype, data) in attachments_of(&ctx.store, user.info.id, r)? {
+            total += data.len();
+            if total > ctx.max_message_size {
+                return Err(ApiError::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "the attachments are too big",
+                ));
+            }
+            b = b.attachment(ctype, name, data);
+        }
+    }
+    for a in &c.attachments {
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(a.data.as_bytes())
+            .map_err(|_| ApiError::bad_request(format!("{} could not be read", a.name)))?;
+        total += data.len();
+        if total > ctx.max_message_size {
+            return Err(ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "the attachments are too big",
+            ));
+        }
+        let ctype = if a.ctype.contains('/') && HeaderValue::from_str(&a.ctype).is_ok() {
+            a.ctype.clone()
+        } else {
+            "application/octet-stream".into()
+        };
+        let name: String = a
+            .name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect();
+        b = b.attachment(ctype, name, data);
+    }
+    let raw = b.write_to_vec().map_err(ApiError::internal)?;
+    if raw.len() > ctx.max_message_size {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the message is too big",
+        ));
+    }
+    let rcpts = to
+        .iter()
+        .chain(&cc)
+        .chain(&bcc)
+        .map(|(_, a)| a.clone())
+        .collect();
+    Ok(Built {
+        raw,
+        rcpts,
+        message_id,
+    })
+}
+
+/// The In-Reply-To and References a reply to this message needs.
+fn reply_headers(
+    st: &Store,
+    account: i64,
+    r: &Reference,
+) -> ApiResult<(Option<String>, Vec<String>)> {
+    let (_, raw) = load(st, account, r.mailbox_id, r.uid)?;
+    let Some(parsed) = MessageParser::default().parse_headers(&raw) else {
+        return Ok((None, Vec::new()));
+    };
+    let msg = parsed.root();
+    let id = msg.message_id().map(str::to_owned);
+    let mut refs: Vec<String> = msg
+        .references()
+        .map(|l| l.iter().map(str::to_owned).collect())
+        .unwrap_or_default();
+    if refs.is_empty()
+        && let Some(irt) = msg.in_reply_to()
+    {
+        refs.extend(irt.iter().map(str::to_owned));
+    }
+    if let Some(id) = &id {
+        refs.push(id.clone());
+    }
+    // Keep the header a sensible length.
+    if refs.len() > 20 {
+        refs.drain(1..refs.len() - 19);
+    }
+    Ok((id, refs))
+}
+
+fn drop_draft(st: &Store, account: i64, uid: u32) -> ApiResult<()> {
+    let drafts = special_mailbox(st, account, "Drafts")?;
+    if let Some(m) = st.message_by_uid(drafts.id, uid)? {
+        let mut f = m.flags;
+        f.push("\\Deleted".into());
+        st.set_flags(drafts.id, uid, &f)?;
+        st.expunge(drafts.id, Some(&[uid]))?;
+    }
+    Ok(())
+}
+
+pub async fn send(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(c): Json<Compose>,
+) -> ApiResult<Json<Value>> {
+    let account = user.info.id;
+    let reply = match &c.in_reply_to {
+        Some(r) => Some(reply_headers(&ctx.store, account, r)?),
+        None => None,
+    };
+    let built = build(&ctx, &user, &c, reply)?;
+    if built.rcpts.is_empty() {
+        return Err(ApiError::bad_request("add at least one recipient"));
+    }
+    let n = built.rcpts.len();
+    let res = ctx
+        .delivery
+        .submit(account, built.rcpts, built.raw, "HTTPSA", true)
+        .await?;
+    if let Some(r) = &c.in_reply_to
+        && let Ok(Some(m)) = ctx.store.message_by_uid(r.mailbox_id, r.uid)
+        && !has_flag(&m.flags, "\\Answered")
+        && own_mailbox(&ctx.store, account, r.mailbox_id).is_ok()
+    {
+        let mut f = m.flags;
+        f.push("\\Answered".into());
+        ctx.store.set_flags(r.mailbox_id, r.uid, &f)?;
+    }
+    if let Some(uid) = c.draft_uid {
+        drop_draft(&ctx.store, account, uid)?;
+    }
+    let _ = ctx.store.audit(
+        &user.info.address,
+        "mail.send",
+        &format!("{n} recipient(s), {} queued", res.queued),
+        &user.ip.to_string(),
+    );
+    Ok(Json(json!({
+        "message_id": built.message_id,
+        "local": res.local,
+        "queued": res.queued,
+    })))
+}
+
+pub async fn save_draft(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(c): Json<Compose>,
+) -> ApiResult<Json<Value>> {
+    let account = user.info.id;
+    let reply = match &c.in_reply_to {
+        Some(r) => Some(reply_headers(&ctx.store, account, r)?),
+        None => None,
+    };
+    let mut built = build(&ctx, &user, &c, reply)?;
+    // Bcc only lives in drafts, so the next edit still has it.
+    let bcc = parse_list(&c.bcc)?;
+    if !bcc.is_empty() {
+        let line = format!(
+            "Bcc: {}\r\n",
+            bcc.iter()
+                .map(|(_, a)| a.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let mut raw = line.into_bytes();
+        raw.extend_from_slice(&built.raw);
+        built.raw = raw;
+    }
+    let draft_uid = c.draft_uid;
+    let uid = ctx
+        .store
+        .run(move |st| -> ApiResult<u32> {
+            let drafts = special_mailbox(st, account, "Drafts")?;
+            let blob = st.put_blob(&built.raw)?;
+            let uid = st.append(
+                drafts.id,
+                &blob,
+                built.raw.len() as u32,
+                now(),
+                &["\\Draft".to_owned(), "\\Seen".to_owned()],
+            )?;
+            if let Some(old) = draft_uid {
+                drop_draft(st, account, old)?;
+            }
+            Ok(uid)
+        })
+        .await?;
+    Ok(Json(json!({ "uid": uid })))
+}
+
+impl From<SubmitError> for ApiError {
+    fn from(e: SubmitError) -> Self {
+        match e {
+            SubmitError::Store(StoreError::Invalid(m)) => ApiError::bad_request(m),
+            SubmitError::Store(e) => ApiError::from(e),
+            other => ApiError::bad_request(other.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_is_cleaned_and_remote_images_blocked() {
+        let mut inline = HashMap::new();
+        inline.insert("logo@x".to_owned(), "data:image/png;base64,AAAA".to_owned());
+        let (out, blocked) = clean_html(
+            r#"<style>p{color:red}</style><p onclick="x()" style="margin:0">Hi
+            <script>alert(1)</script><img src="https://t.example/pixel.gif">
+            <img src="cid:LOGO@x"><a href="javascript:alert(1)">bad</a>
+            <a href="https://example.com/">ok</a><form action="/x"><input></form>
+            <a href="data:text/html,hi">d</a></p>"#,
+            inline,
+        );
+        assert!(!out.contains("script"));
+        assert!(!out.contains("onclick"));
+        assert!(!out.contains("pixel.gif"));
+        assert!(!out.contains("javascript"));
+        assert!(!out.contains("<form"));
+        assert!(!out.contains("data:text"));
+        assert!(out.contains("data:image/png;base64,AAAA"), "{out}");
+        assert!(out.contains("<style>p{color:red}</style>"));
+        assert!(out.contains("style=\"margin:0\""));
+        assert!(out.contains("target=\"_blank\""));
+        assert!(out.contains("rel=\"noopener noreferrer nofollow\""));
+        assert_eq!(blocked, 1);
+    }
+
+    #[test]
+    fn summaries_read_people_subject_and_text() {
+        let raw =
+            b"From: Ana Pop <ana@example.com>\r\nTo: Bob <bob@example.com>, c@example.com\r\n\
+Subject: =?UTF-8?Q?Factur=C4=83?=\r\nDate: Sat, 12 Dec 2026 10:00:00 +0000\r\n\
+Content-Type: text/html\r\n\r\n<p>Hello&nbsp;<b>there</b></p><style>x{}</style>\r\n";
+        let s = summarize(raw);
+        assert_eq!(s.subject, "Factură");
+        assert_eq!(s.from_name, "Ana Pop");
+        assert_eq!(s.from_addr, "ana@example.com");
+        assert_eq!(s.recipients, "Bob, c@example.com");
+        assert_eq!(s.preview, "Hello there");
+        assert_eq!(s.sent_at, Some(1_797_069_600));
+        assert!(s.search.contains("factură"));
+    }
+
+    #[test]
+    fn recipients_parse() {
+        assert_eq!(
+            parse_recipient("\"Ana Pop\" <Ana@Example.com>").unwrap(),
+            ("Ana Pop".into(), "ana@example.com".into())
+        );
+        assert!(parse_recipient("nope").is_err());
+        assert_eq!(parse_list(&["a@x.ro, b@y.ro".into()]).unwrap().len(), 2);
+    }
+}
