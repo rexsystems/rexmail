@@ -610,6 +610,7 @@ pub fn config_text(hostname: &str, data_dir: &Path) -> Result<String> {
          submissions = \"0.0.0.0:465\"  # same, implicit TLS\n\
          imap = \"0.0.0.0:143\"\n\
          imaps = \"0.0.0.0:993\"\n\
+         managesieve = \"0.0.0.0:4190\"  # filter scripts from mail apps\n\
          https = \"0.0.0.0:443\"       # web panel and webmail\n\
          http = \"0.0.0.0:80\"          # only sends browsers on to https\n\
          \n\

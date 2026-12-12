@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
+  ForwardIcon,
   ActivityIcon,
   ArchiveIcon,
   AtSignIcon,
@@ -39,7 +40,12 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { api, type Me } from "@/lib/api";
@@ -72,7 +78,11 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
     isActive && "bg-sidebar-accent font-medium text-sidebar-foreground",
   );
 
-type FolderDialog = { kind: "new" } | { kind: "rename"; folder: Folder } | { kind: "delete"; folder: Folder } | null;
+type FolderDialog =
+  | { kind: "new" }
+  | { kind: "rename"; folder: Folder }
+  | { kind: "delete"; folder: Folder }
+  | null;
 
 function MailNav({ onNavigate }: { onNavigate?: () => void }) {
   const folders = useFolders();
@@ -83,9 +93,14 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
 
   const save = useMutation({
     mutationFn: async () => {
-      if (dialog?.kind === "new") return api.post<Folder>("/mail/mailboxes", { name: name.trim() });
-      if (dialog?.kind === "rename") return api.patch(`/mail/mailboxes/${dialog.folder.id}`, { name: name.trim() });
-      if (dialog?.kind === "delete") return api.del(`/mail/mailboxes/${dialog.folder.id}`);
+      if (dialog?.kind === "new")
+        return api.post<Folder>("/mail/mailboxes", { name: name.trim() });
+      if (dialog?.kind === "rename")
+        return api.patch(`/mail/mailboxes/${dialog.folder.id}`, {
+          name: name.trim(),
+        });
+      if (dialog?.kind === "delete")
+        return api.del(`/mail/mailboxes/${dialog.folder.id}`);
     },
     onSuccess: () => {
       if (dialog?.kind === "delete") {
@@ -103,14 +118,31 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
   const custom = list.filter((f) => !f.role);
   const row = (f: Folder) => {
     const Icon = f.role ? roleIcons[f.role] : FolderIcon;
-    const count = f.role === "drafts" ? f.total : f.role === "trash" || f.role === "sent" ? 0 : f.unread;
+    const count =
+      f.role === "drafts"
+        ? f.total
+        : f.role === "trash" || f.role === "sent"
+          ? 0
+          : f.unread;
     return (
       <div key={f.id} className="group relative">
-        <NavLink to={`/mail/${f.id}`} onClick={onNavigate} className={linkClass}>
+        <NavLink
+          to={`/mail/${f.id}`}
+          onClick={onNavigate}
+          className={linkClass}
+        >
           <Icon className="size-4 opacity-70" />
           <span className="min-w-0 flex-1 truncate">{folderLabel(f)}</span>
           {count > 0 && (
-            <span className={cn("text-xs tabular-nums", f.role === "inbox" ? "font-semibold text-primary" : "text-muted-foreground", !f.role && "group-hover:invisible")}>
+            <span
+              className={cn(
+                "text-xs tabular-nums",
+                f.role === "inbox"
+                  ? "font-semibold text-primary"
+                  : "text-muted-foreground",
+                !f.role && "group-hover:invisible",
+              )}
+            >
               {count}
             </span>
           )}
@@ -135,7 +167,10 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
               >
                 Rename
               </DropdownMenuItem>
-              <DropdownMenuItem variant="destructive" onSelect={() => setDialog({ kind: "delete", folder: f })}>
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => setDialog({ kind: "delete", folder: f })}
+              >
                 Delete
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -147,7 +182,9 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <>
-      <p className="px-2 pt-2 pb-1.5 text-xs font-medium text-muted-foreground">Mail</p>
+      <p className="px-2 pt-2 pb-1.5 text-xs font-medium text-muted-foreground">
+        Mail
+      </p>
       {special.map(row)}
       <div className="flex items-center justify-between px-2 pt-4 pb-1">
         <p className="text-xs font-medium text-muted-foreground">Folders</p>
@@ -165,9 +202,14 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
         </button>
       </div>
       {custom.map(row)}
-      {custom.length === 0 && <p className="px-2 py-1 text-xs text-muted-foreground">None yet</p>}
+      {custom.length === 0 && (
+        <p className="px-2 py-1 text-xs text-muted-foreground">None yet</p>
+      )}
 
-      <AlertDialog open={dialog !== null} onOpenChange={(o) => !o && setDialog(null)}>
+      <AlertDialog
+        open={dialog !== null}
+        onOpenChange={(o) => !o && setDialog(null)}
+      >
         <AlertDialogContent>
           <form
             className="contents"
@@ -177,7 +219,11 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
             }}
           >
             <AlertDialogTitle>
-              {dialog?.kind === "new" ? "New folder" : dialog?.kind === "rename" ? "Rename folder" : `Delete ${dialog?.folder.name}?`}
+              {dialog?.kind === "new"
+                ? "New folder"
+                : dialog?.kind === "rename"
+                  ? "Rename folder"
+                  : `Delete ${dialog?.folder.name}?`}
             </AlertDialogTitle>
             {dialog?.kind === "delete" ? (
               <AlertDialogDescription>
@@ -187,8 +233,17 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
               </AlertDialogDescription>
             ) : (
               <>
-                <AlertDialogDescription className="sr-only">Folder name</AlertDialogDescription>
-                <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Folder name" aria-label="Folder name" maxLength={200} />
+                <AlertDialogDescription className="sr-only">
+                  Folder name
+                </AlertDialogDescription>
+                <Input
+                  autoFocus
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Folder name"
+                  aria-label="Folder name"
+                  maxLength={200}
+                />
               </>
             )}
             <AlertDialogFooter>
@@ -196,13 +251,19 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
               <AlertDialogAction
                 type="submit"
                 destructive={dialog?.kind === "delete"}
-                disabled={save.isPending || (dialog?.kind !== "delete" && !name.trim())}
+                disabled={
+                  save.isPending || (dialog?.kind !== "delete" && !name.trim())
+                }
                 onClick={(e) => {
                   e.preventDefault();
                   save.mutate();
                 }}
               >
-                {dialog?.kind === "new" ? "Create" : dialog?.kind === "rename" ? "Rename" : "Delete"}
+                {dialog?.kind === "new"
+                  ? "Create"
+                  : dialog?.kind === "rename"
+                    ? "Rename"
+                    : "Delete"}
               </AlertDialogAction>
             </AlertDialogFooter>
           </form>
@@ -235,9 +296,16 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
           Write
         </Button>
       </div>
-      <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-3 py-2" aria-label="Main">
+      <nav
+        className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-3 py-2"
+        aria-label="Main"
+      >
         <MailNav onNavigate={onNavigate} />
-        {links.length > 0 && <p className="px-2 pt-5 pb-1.5 text-xs font-medium text-muted-foreground">Server</p>}
+        {links.length > 0 && (
+          <p className="px-2 pt-5 pb-1.5 text-xs font-medium text-muted-foreground">
+            Server
+          </p>
+        )}
         {links.map(({ to, label, icon: Icon, end }) => (
           <NavLink
             key={to}
@@ -247,7 +315,8 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
             className={({ isActive }) =>
               cn(
                 "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground",
-                isActive && "bg-sidebar-accent font-medium text-sidebar-foreground",
+                isActive &&
+                  "bg-sidebar-accent font-medium text-sidebar-foreground",
               )
             }
           >
@@ -255,14 +324,17 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
             {label}
           </NavLink>
         ))}
-        <p className="px-2 pt-5 pb-1.5 text-xs font-medium text-muted-foreground">You</p>
+        <p className="px-2 pt-5 pb-1.5 text-xs font-medium text-muted-foreground">
+          You
+        </p>
         <NavLink
           to="/security"
           onClick={onNavigate}
           className={({ isActive }) =>
             cn(
               "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground",
-              isActive && "bg-sidebar-accent font-medium text-sidebar-foreground",
+              isActive &&
+                "bg-sidebar-accent font-medium text-sidebar-foreground",
             )
           }
         >
@@ -275,12 +347,17 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
           className={({ isActive }) =>
             cn(
               "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground",
-              isActive && "bg-sidebar-accent font-medium text-sidebar-foreground",
+              isActive &&
+                "bg-sidebar-accent font-medium text-sidebar-foreground",
             )
           }
         >
           <KeyRoundIcon className="size-4 opacity-70" />
           API keys
+        </NavLink>
+        <NavLink to="/filters" onClick={onNavigate} className={linkClass}>
+          <ForwardIcon className="size-4 opacity-70" />
+          Forwarding and filters
         </NavLink>
         <NavLink to="/spam" end onClick={onNavigate} className={linkClass}>
           <ShieldBanIcon className="size-4 opacity-70" />
@@ -296,7 +373,9 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
           {initials}
         </span>
         <div className="min-w-0 flex-1 leading-tight">
-          <p className="truncate text-sm font-medium">{me.display_name || me.address.split("@")[0]}</p>
+          <p className="truncate text-sm font-medium">
+            {me.display_name || me.address.split("@")[0]}
+          </p>
           <p className="truncate text-xs text-muted-foreground">{me.address}</p>
         </div>
         <Button
@@ -333,7 +412,12 @@ function Shell({ me }: { me: Me }) {
         <Nav me={me} />
       </aside>
       <div className="flex h-14 items-center gap-2 border-b px-4 lg:hidden">
-        <Button variant="ghost" size="icon-sm" aria-label="Open menu" onClick={() => setOpen(true)}>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Open menu"
+          onClick={() => setOpen(true)}
+        >
           <MenuIcon />
         </Button>
         <Logo />

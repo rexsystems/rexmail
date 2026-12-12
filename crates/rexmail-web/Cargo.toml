@@ -30,6 +30,7 @@ rexmail-delivery = { version = "0.1.0", path = "../rexmail-delivery" }
 rexmail-config = { version = "0.1.0", path = "../rexmail-config" }
 rexmail-mailauth = { version = "0.1.0", path = "../rexmail-mailauth" }
 rexmail-setup = { version = "0.1.0", path = "../rexmail-setup" }
+rexmail-rules = { version = "0.1.0", path = "../rexmail-rules" }
 rexmail-filter = { version = "0.1.0", path = "../rexmail-filter" }
 rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
 rexmail-tls = { version = "0.1.0", path = "../rexmail-tls" }

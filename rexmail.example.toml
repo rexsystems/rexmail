@@ -11,6 +11,7 @@ submission = "0.0.0.0:587"   # your apps and mail clients (STARTTLS)
 submissions = "0.0.0.0:465"  # same, implicit TLS
 imap = "0.0.0.0:143"
 imaps = "0.0.0.0:993"
+managesieve = "0.0.0.0:4190"  # filter scripts from mail apps (STARTTLS)
 https = "0.0.0.0:443"       # web panel and webmail
 http = "0.0.0.0:80"          # only sends browsers on to https
 

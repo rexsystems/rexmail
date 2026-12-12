@@ -54,6 +54,8 @@ const MIGRATIONS: &[&str] = &[
     crate::apikeys::MIGRATION,
     // 6: the spam filter.
     crate::spam::MIGRATION,
+    // 7: forwarding, automatic replies and Sieve scripts.
+    crate::rules::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

@@ -48,6 +48,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahash"
+version = "0.8.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
+dependencies = [
+ "cfg-if",
+ "getrandom 0.4.4",
+ "once_cell",
+ "serde",
+ "version_check",
+ "zerocopy",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -132,6 +146,15 @@ name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+
+[[package]]
+name = "arc-swap"
+version = "1.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "argon2"
@@ -334,6 +357,21 @@ name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
+name = "bit-set"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
+dependencies = [
+ "bit-vec 0.8.0",
+]
+
+[[package]]
+name = "bit-vec"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
 
 [[package]]
 name = "bit-vec"
@@ -1068,6 +1106,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
+name = "fancy-regex"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d301f5bf187b3c295fce6468d3875037a0bccc5f6b151c63cac2f85babf21912"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1285,6 +1334,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash",
+]
+
+[[package]]
+name = "hashify"
+version = "0.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd1246c0e5493286aeb2dde35b1f4eb9c4ce00e628641210a5e553fc001a1f26"
+dependencies = [
+ "indexmap 2.15.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2060,16 +2121,25 @@ dependencies = [
  "encodify",
  "getrandom 0.2.17",
  "getrandom 0.4.4",
- "hashify",
+ "hashify 0.3.2",
  "hickory-resolver",
  "idna",
- "mail-parser",
+ "mail-parser 1.0.4",
  "memchr",
  "rustls-pki-types",
  "serde",
  "serde_json",
  "simdutf8",
  "similar",
+]
+
+[[package]]
+name = "mail-builder"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c942e8a4b83f9351236c1e531ea9fa0237913d63c7fc36818430e0128a1ddf3"
+dependencies = [
+ "gethostname",
 ]
 
 [[package]]
@@ -2085,13 +2155,23 @@ dependencies = [
 
 [[package]]
 name = "mail-parser"
+version = "0.11.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ec00bda90c6e645a54506c630c2820cd6b1890cfd2b0a169b50f74b2b8c7c86"
+dependencies = [
+ "encoding_rs",
+ "hashify 0.2.9",
+]
+
+[[package]]
+name = "mail-parser"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8327f86a65209fd5f54006de983f5ee116135a85e6e529442c069adc098ae21"
 dependencies = [
  "encodify",
  "encoding_rs",
- "hashify",
+ "hashify 0.3.2",
  "memchr",
  "simdutf8",
 ]
@@ -2866,6 +2946,7 @@ dependencies = [
  "rexmail-filter",
  "rexmail-imap",
  "rexmail-mailauth",
+ "rexmail-managesieve",
  "rexmail-queue",
  "rexmail-setup",
  "rexmail-smtp",
@@ -2931,6 +3012,7 @@ version = "0.1.0"
 dependencies = [
  "rexmail-auth",
  "rexmail-mailauth",
+ "rexmail-rules",
  "rexmail-store",
  "tempfile",
  "thiserror 2.0.21",
@@ -2944,7 +3026,7 @@ version = "0.1.0"
 dependencies = [
  "hickory-resolver",
  "mail-auth",
- "mail-parser",
+ "mail-parser 1.0.4",
  "rexmail-mailauth",
  "rexmail-store",
  "tempfile",
@@ -2957,7 +3039,7 @@ name = "rexmail-imap"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "mail-parser",
+ "mail-parser 1.0.4",
  "rexmail-auth",
  "rexmail-store",
  "rexmail-tls",
@@ -2975,12 +3057,27 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
  "mail-auth",
- "mail-parser",
+ "mail-parser 1.0.4",
  "rexmail-store",
  "rustls-pki-types",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rexmail-managesieve"
+version = "0.1.0"
+dependencies = [
+ "rexmail-auth",
+ "rexmail-rules",
+ "rexmail-store",
+ "rexmail-tls",
+ "rustls",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
  "tracing",
 ]
 
@@ -3003,6 +3100,18 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "webpki-root-certs",
+]
+
+[[package]]
+name = "rexmail-rules"
+version = "0.1.0"
+dependencies = [
+ "mail-builder 2.0.1",
+ "mail-parser 1.0.4",
+ "rexmail-store",
+ "sieve-rs",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -3083,8 +3192,8 @@ dependencies = [
  "hex",
  "hyper",
  "hyper-util",
- "mail-builder",
- "mail-parser",
+ "mail-builder 2.0.1",
+ "mail-parser 1.0.4",
  "qrcode",
  "reqwest",
  "rexmail-acme",
@@ -3093,6 +3202,7 @@ dependencies = [
  "rexmail-delivery",
  "rexmail-filter",
  "rexmail-mailauth",
+ "rexmail-rules",
  "rexmail-setup",
  "rexmail-store",
  "rexmail-tls",
@@ -3632,6 +3742,20 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "sieve-rs"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd00a548fde57bd0c8e7c13ae65fc5fe30bd923ff8655c81e010f3f02a90997b"
+dependencies = [
+ "ahash",
+ "arc-swap",
+ "fancy-regex",
+ "hashify 0.2.9",
+ "mail-builder 0.5.0",
+ "mail-parser 0.11.9",
+]
 
 [[package]]
 name = "signal-hook-registry"
@@ -4754,7 +4878,7 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.9.1",
  "time",
 ]
 

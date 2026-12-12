@@ -59,6 +59,10 @@ pub struct ListenConfig {
     pub imap: Option<SocketAddr>,
     /// IMAP over implicit TLS (port 993).
     pub imaps: Option<SocketAddr>,
+    /// ManageSieve with STARTTLS (port 4190), for editing filter scripts
+    /// from mail apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managesieve: Option<SocketAddr>,
     /// The web panel and webmail over HTTPS (port 443).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub https: Option<SocketAddr>,
@@ -75,6 +79,7 @@ impl Default for ListenConfig {
             submissions: Some(([0, 0, 0, 0], 465).into()),
             imap: Some(([0, 0, 0, 0], 143).into()),
             imaps: Some(([0, 0, 0, 0], 993).into()),
+            managesieve: Some(([0, 0, 0, 0], 4190).into()),
             https: Some(([0, 0, 0, 0], 443).into()),
             http: Some(([0, 0, 0, 0], 80).into()),
         }

@@ -33,14 +33,17 @@ pub enum Protocol {
     Jmap,
     /// CalDAV and CardDAV.
     Dav,
+    /// ManageSieve, for editing filter scripts from mail apps.
+    Sieve,
 }
 
 impl Protocol {
-    pub const ALL: [Protocol; 4] = [
+    pub const ALL: [Protocol; 5] = [
         Protocol::Imap,
         Protocol::Smtp,
         Protocol::Jmap,
         Protocol::Dav,
+        Protocol::Sieve,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -49,6 +52,7 @@ impl Protocol {
             Protocol::Smtp => "smtp",
             Protocol::Jmap => "jmap",
             Protocol::Dav => "dav",
+            Protocol::Sieve => "sieve",
         }
     }
 

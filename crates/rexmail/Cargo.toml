@@ -16,6 +16,7 @@ rexmail-config = { version = "0.1.0", path = "../rexmail-config" }
 rexmail-delivery = { version = "0.1.0", path = "../rexmail-delivery" }
 rexmail-filter = { version = "0.1.0", path = "../rexmail-filter" }
 rexmail-imap = { version = "0.1.0", path = "../rexmail-imap" }
+rexmail-managesieve = { version = "0.1.0", path = "../rexmail-managesieve" }
 rexmail-mailauth = { version = "0.1.0", path = "../rexmail-mailauth" }
 rexmail-queue = { version = "0.1.0", path = "../rexmail-queue" }
 rexmail-setup = { version = "0.1.0", path = "../rexmail-setup" }

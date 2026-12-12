@@ -24,6 +24,7 @@ mod error;
 mod jmap;
 mod mail;
 mod me;
+mod rules;
 mod server;
 mod session;
 mod spam;
@@ -196,6 +197,17 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/me/app-passwords/{id}", delete(me::delete_app_password))
         .route("/me/api-keys", get(me::api_keys).post(me::add_api_key))
         .route("/me/api-keys/{id}", delete(me::delete_api_key))
+        .route("/me/rules", get(rules::get_rules).put(rules::set_rules))
+        .route("/me/sieve", get(rules::list_scripts))
+        .route("/me/sieve-check", post(rules::check_script))
+        .route("/me/sieve-active", put(rules::set_active))
+        .route(
+            "/me/sieve/{name}",
+            get(rules::get_script)
+                .put(rules::put_script)
+                .delete(rules::delete_script),
+        )
+        .route("/me/sieve/{name}/rename", post(rules::rename_script))
         .route("/me/spam", get(spam::get_spam).put(spam::set_spam))
         .route("/me/spam/lists", post(spam::add_list))
         .route("/me/spam/lists/{id}", delete(spam::delete_list))

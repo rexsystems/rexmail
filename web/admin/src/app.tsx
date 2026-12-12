@@ -1,6 +1,12 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
+import {
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router";
 
 import { Layout } from "@/components/layout";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -12,6 +18,7 @@ import { ApiKeysPage } from "@/pages/api-keys";
 import { AuditPage } from "@/pages/audit";
 import { DomainDnsPage } from "@/pages/domain-dns";
 import { DomainsPage } from "@/pages/domains";
+import { FiltersPage } from "@/pages/filters";
 import { LoginPage } from "@/pages/login";
 import { MailPage } from "@/pages/mail";
 import { OverviewPage } from "@/pages/overview";
@@ -54,7 +61,12 @@ export function App() {
     return (
       <Routes>
         <Route path="/login" element={<LoginPage />} />
-        <Route path="*" element={<Navigate to="/login" replace state={{ from: location.pathname }} />} />
+        <Route
+          path="*"
+          element={
+            <Navigate to="/login" replace state={{ from: location.pathname }} />
+          }
+        />
       </Routes>
     );
   }
@@ -62,7 +74,10 @@ export function App() {
   const admin = me.role === "admin";
   return (
     <Routes>
-      <Route path="/login" element={<Navigate to={admin ? "/" : "/mail"} replace />} />
+      <Route
+        path="/login"
+        element={<Navigate to={admin ? "/" : "/mail"} replace />}
+      />
       <Route element={<Layout me={me} />}>
         {admin && (
           <>
@@ -81,9 +96,13 @@ export function App() {
         <Route path="mail/:folder/:uid" element={<MailPage />} />
         <Route path="security" element={<SecurityPage />} />
         <Route path="api-keys" element={<ApiKeysPage />} />
+        <Route path="filters" element={<FiltersPage />} />
         <Route path="spam" element={<SpamPage />} />
         <Route path="quarantine" element={<QuarantinePage />} />
-        <Route path="*" element={<Navigate to={admin ? "/" : "/mail"} replace />} />
+        <Route
+          path="*"
+          element={<Navigate to={admin ? "/" : "/mail"} replace />}
+        />
       </Route>
     </Routes>
   );

@@ -20,6 +20,8 @@ use tracing::info;
 /// Hands accepted mail to mailboxes and the queue.
 pub struct Delivery {
     pub store: Store,
+    /// Forwarding, automatic replies and Sieve scripts.
+    pub rules: rexmail_rules::Rules,
     /// This server's name, for Received and Message-ID.
     pub hostname: String,
     pub dkim: Signer,
@@ -86,6 +88,21 @@ pub struct Submitted {
 
 static MESSAGE_IDS: AtomicU64 = AtomicU64::new(1);
 
+/// How many times a message may be forwarded on from this server.
+const MAX_FORWARD_DEPTH: u8 = 3;
+
+/// The message without the Return-Path header this server put on top.
+fn strip_return_path(m: &[u8]) -> &[u8] {
+    if m.len() >= 12 && m[..12].eq_ignore_ascii_case(b"return-path:") {
+        match m.windows(2).position(|w| w == b"\r\n") {
+            Some(i) => &m[i + 2..],
+            None => m,
+        }
+    } else {
+        m
+    }
+}
+
 /// Most recipients one message may have when sent through the web or an API.
 pub const MAX_RECIPIENTS: usize = 100;
 
@@ -104,6 +121,7 @@ impl Delivery {
     pub fn new(store: Store, hostname: &str) -> Self {
         Delivery {
             store,
+            rules: rexmail_rules::Rules::new(hostname),
             hostname: hostname.to_owned(),
             dkim: Signer::new(),
             queue_wake: Arc::new(Notify::new()),
@@ -225,6 +243,21 @@ impl Delivery {
         outbound: &[u8],
         spam: Option<&SpamCheck>,
     ) -> rexmail_store::Result<(usize, usize)> {
+        self.deliver_at(st, mail_from, rcpts, local, outbound, spam, 0)
+    }
+
+    /// `deliver`, `depth` forwards deep.
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_at(
+        &self,
+        st: &Store,
+        mail_from: &str,
+        rcpts: &[Recipient],
+        local: &[u8],
+        outbound: &[u8],
+        spam: Option<&SpamCheck>,
+        depth: u8,
+    ) -> rexmail_store::Result<(usize, usize)> {
         let mut accounts: Vec<i64> = Vec::new();
         let mut remote: Vec<&str> = Vec::new();
         for r in rcpts {
@@ -249,19 +282,14 @@ impl Delivery {
                     Some(check) => st.spam_destination(*id, check)?,
                     None => Destination::Inbox,
                 };
-                match to {
-                    Destination::Inbox => {
-                        st.deliver_to_inbox(*id, &blob, size)?;
+                if let Destination::Quarantine(reason) = &to {
+                    if let Some(check) = spam {
+                        st.quarantine_add(*id, &blob, size, check, reason)?;
                     }
-                    Destination::Junk => {
-                        st.deliver_to_junk(*id, &blob, size)?;
-                    }
-                    Destination::Quarantine(reason) => {
-                        if let Some(check) = spam {
-                            st.quarantine_add(*id, &blob, size, check, &reason)?;
-                        }
-                    }
+                    continue;
                 }
+                let junk = matches!(to, Destination::Junk);
+                self.apply_rules(st, *id, mail_from, local, &blob, junk, spam, depth)?;
             }
         }
         if !remote.is_empty() {
@@ -271,6 +299,156 @@ impl Delivery {
             }
         }
         Ok((accounts.len(), remote.len()))
+    }
+
+    /// Runs the account's forwarding, away reply and Sieve script on a
+    /// message stored as `blob`, then files it and sends what they asked
+    /// for. Whatever goes wrong with the rules, the message is kept.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_rules(
+        &self,
+        st: &Store,
+        account_id: i64,
+        mail_from: &str,
+        local: &[u8],
+        blob: &str,
+        junk: bool,
+        spam: Option<&SpamCheck>,
+        depth: u8,
+    ) -> rexmail_store::Result<()> {
+        let size = local.len() as u32;
+        let Some(info) = st.account_info(account_id)? else {
+            return Ok(());
+        };
+        let mut addresses = st.account_addresses(account_id)?;
+        if addresses.is_empty() {
+            addresses.push(info.address.clone());
+        }
+        let plan = self.rules.plan(
+            st,
+            &rexmail_rules::Incoming {
+                account_id,
+                address: &info.address,
+                display_name: &info.display_name,
+                addresses: &addresses,
+                mail_from,
+                message: local,
+                spam_score: spam.map(|s| s.score),
+                spammy: junk,
+            },
+        );
+        for f in &plan.keep {
+            let mailbox = match &f.folder {
+                None if junk => st.mailbox(account_id, "Junk")?,
+                None => None,
+                Some(name) => match st.mailbox(account_id, name)? {
+                    Some(m) => Some(m),
+                    None if f.create => st.create_mailbox(account_id, name).ok(),
+                    None => None,
+                },
+            };
+            let mailbox = match mailbox {
+                Some(m) => m,
+                None => st
+                    .mailbox(account_id, "INBOX")?
+                    .ok_or_else(|| StoreError::NotFound("INBOX".into()))?,
+            };
+            st.append(mailbox.id, blob, size, now(), &f.flags)?;
+        }
+        let mut queued = false;
+        for out in plan.send {
+            match out {
+                rexmail_rules::Outgoing::Forward { to } => {
+                    // Marks the pass through this account, which stops
+                    // loops, and leaves out our Return-Path.
+                    let mut msg = format!("Delivered-To: {}\r\n", info.address).into_bytes();
+                    msg.extend_from_slice(strip_return_path(local));
+                    let routed = match route(st, &to)? {
+                        Route::Local(id) => Recipient::Local(id),
+                        Route::NoSuchUser => {
+                            info!(
+                                account = info.address,
+                                to, "forward to a missing local address skipped"
+                            );
+                            continue;
+                        }
+                        Route::Remote => Recipient::Remote(to.clone()),
+                    };
+                    if depth >= MAX_FORWARD_DEPTH {
+                        info!(
+                            account = info.address,
+                            to, "forward chain too long, not forwarded"
+                        );
+                        continue;
+                    }
+                    // The account is the envelope sender, so the
+                    // receiving server checks this server's SPF and
+                    // bounces come back to the person who forwarded.
+                    let mut local_copy =
+                        format!("Return-Path: <{}>\r\n", info.address).into_bytes();
+                    local_copy.extend_from_slice(&msg);
+                    let (_, r) = self.deliver_at(
+                        st,
+                        &info.address,
+                        &[routed],
+                        &local_copy,
+                        &msg,
+                        None,
+                        depth + 1,
+                    )?;
+                    queued |= r > 0;
+                    info!(account = info.address, to, "forwarded");
+                }
+                rexmail_rules::Outgoing::Reply { to, message } => {
+                    // Automatic replies go with an empty envelope sender,
+                    // so no other robot answers them.
+                    match route(st, &to)? {
+                        Route::Local(id) => {
+                            let mut m = b"Return-Path: <>\r\n".to_vec();
+                            m.extend_from_slice(&message);
+                            let b = st.put_blob(&m)?;
+                            st.deliver_to_inbox(id, &b, m.len() as u32)?;
+                        }
+                        Route::NoSuchUser => {}
+                        Route::Remote => {
+                            let signature = self
+                                .dkim
+                                .sign(st, domain_of(&info.address), &message)
+                                .unwrap_or_default();
+                            let mut m = signature;
+                            m.extend_from_slice(&message);
+                            let b = st.put_blob(&m)?;
+                            st.enqueue("", &to, &b)?;
+                            queued = true;
+                        }
+                    }
+                    info!(account = info.address, to, "automatic reply sent");
+                }
+                rexmail_rules::Outgoing::Reject { to, reason } => {
+                    // Only senders on this server hear back: a notice to
+                    // an outside address could go to someone whose
+                    // address a spammer forged.
+                    match route(st, &to)? {
+                        Route::Local(id) => {
+                            if let Some(m) =
+                                rexmail_rules::reject_notice(&self.hostname, &to, &reason, local)
+                            {
+                                let b = st.put_blob(&m)?;
+                                st.deliver_to_inbox(id, &b, m.len() as u32)?;
+                            }
+                        }
+                        _ => info!(
+                            account = info.address,
+                            to, "rejected by the account's filter"
+                        ),
+                    }
+                }
+            }
+        }
+        if queued {
+            self.queue_wake.notify_one();
+        }
+        Ok(())
     }
 
     /// Sends a whole message for a signed-in account, from the webmail or
@@ -453,5 +631,107 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(e, SubmitError::NoRecipients));
+    }
+
+    #[tokio::test]
+    async fn rules_forward_reply_and_file() {
+        let (_d, dl, a, b) = setup();
+        let st = &dl.store;
+        st.set_mail_rules(
+            b,
+            &rexmail_store::MailRules {
+                forward_to: vec!["bob.home@example.net".into()],
+                forward_keep: true,
+                vacation: true,
+                vacation_body: "Away this week".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        st.put_sieve_script(
+            b,
+            "main",
+            "require [\"fileinto\", \"imap4flags\", \"mailbox\"]; fileinto :create :flags \"\\\\Flagged\" \"Friends\";",
+        )
+        .unwrap();
+        st.set_active_sieve(b, Some("main")).unwrap();
+
+        dl.submit(
+            a,
+            vec!["bob@example.com".into()],
+            msg("alice@example.com"),
+            "HTTPSA",
+            false,
+        )
+        .await
+        .unwrap();
+
+        // Filed by the script, flagged, in a folder it created.
+        let friends = st.mailbox(b, "Friends").unwrap().unwrap();
+        let got = st.messages(friends.id).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].flags, vec!["\\Flagged".to_string()]);
+        let inbox = st.mailbox(b, "INBOX").unwrap().unwrap();
+        assert!(st.messages(inbox.id).unwrap().is_empty());
+
+        // Forwarded from Bob's own address, marked as passed through him.
+        let queued = st.due(10).unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].sender, "bob@example.com");
+        assert_eq!(queued[0].recipient, "bob.home@example.net");
+        let fwd = String::from_utf8(st.read_blob(&queued[0].blob).unwrap()).unwrap();
+        assert!(
+            fwd.starts_with("Delivered-To: bob@example.com\r\n"),
+            "{fwd}"
+        );
+        assert!(!fwd.contains("Return-Path"), "{fwd}");
+
+        // Alice, who is local, got the away reply in her inbox.
+        let ainbox = st.mailbox(a, "INBOX").unwrap().unwrap();
+        let replies = st.messages(ainbox.id).unwrap();
+        assert_eq!(replies.len(), 1);
+        let reply = String::from_utf8(st.read_blob(&replies[0].blob).unwrap()).unwrap();
+        assert!(reply.contains("Away this week"), "{reply}");
+        assert!(reply.contains("Auto-Submitted: auto-replied"), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn a_forward_loop_stops() {
+        let (_d, dl, a, b) = setup();
+        let st = &dl.store;
+        for (id, to) in [(a, "bob@example.com"), (b, "alice@example.com")] {
+            st.set_mail_rules(
+                id,
+                &rexmail_store::MailRules {
+                    forward_to: vec![to.into()],
+                    forward_keep: false,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        dl.finish(
+            st,
+            "carol@example.org",
+            &[Recipient::Local(a)],
+            "Received: test\r\n",
+            b"From: carol@example.org\r\nSubject: loop\r\n\r\nhi\r\n",
+            None,
+            None,
+        )
+        .unwrap();
+        // Alice forwards to Bob, Bob back to Alice, who sees her own
+        // Delivered-To and keeps it.
+        let total: usize = [a, b]
+            .iter()
+            .map(|id| {
+                let all = st.mailboxes(*id).unwrap();
+                all.iter()
+                    .map(|m| st.messages(m.id).unwrap().len())
+                    .sum::<usize>()
+            })
+            .sum();
+        assert_eq!(total, 1);
+        assert!(st.due(10).unwrap().is_empty());
     }
 }

@@ -42,6 +42,7 @@ options. rexmail aims for:
 | Relay hosts | ✅ Per domain or for the whole server, always over TLS with a checked certificate, with or without a login |
 | Spam filter | ✅ Built in: rules on the sender checks, headers, links and attachments, a Bayes filter that learns from what people move to Junk and what they read, optional DNS blocklists (none by default), `X-Spam-Status` headers; very spammy mail refused during SMTP unless the recipient allows the sender |
 | Quarantine and per-user spam settings | ✅ Each person picks their own Junk and quarantine scores, keeps allow and block lists, previews held mail as plain text and releases or deletes it; admins keep server-wide lists and see every held message; held mail expires after 30 days |
+| Forwarding, away reply and Sieve | ✅ Each person can forward to up to five addresses (with or without a copy), set an away reply with dates and one answer per sender every few days, and write Sieve scripts (RFC 5228 with fileinto, flags, vacation, reject, body, regex and more) in the panel or from mail apps over ManageSieve (RFC 5804, port 4190) |
 
 ## Quick start
 
@@ -102,6 +103,8 @@ The image runs as a non-root user; to bind ports below 1024 give it
 | `rexmail-mailauth` | DKIM keys and signing |
 | `rexmail-filter` | Checks on incoming mail: SPF, DKIM, DMARC, ARC, reverse DNS, spam rules, Bayes learning, blocklists |
 | `rexmail-imap` | The IMAP server |
+| `rexmail-rules` | Forwarding, the away reply and Sieve scripts, turned into a plan for each incoming message |
+| `rexmail-managesieve` | The ManageSieve server for editing scripts from mail apps |
 | `rexmail-delivery` | One path for new mail from SMTP and webmail: From checks, DKIM signing, local delivery and queueing |
 | `rexmail-web` | The web panel and webmail: HTTPS server, API and sessions |
 | `web/admin` | The panel's pages (React, shadcn/ui, Tailwind); `npm ci && npm run build` before `cargo build` |

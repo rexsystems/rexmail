@@ -417,6 +417,26 @@ async fn serve(config: Config) -> Result<()> {
         let ctx = imap.clone();
         tasks.spawn(async move { (name, rexmail_imap::serve(listener, implicit_tls, ctx).await) });
     }
+    if let Some(addr) = config.listen.managesieve {
+        let listener = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("cannot listen on {addr} for managesieve"))?;
+        info!("managesieve listening on {addr}");
+        let ctx = Arc::new(rexmail_managesieve::SieveContext {
+            store: store.clone(),
+            auth: auth.clone(),
+            hostname: config.server.hostname.clone(),
+            tls: Some(tls.clone()),
+            timeout: Duration::from_secs(limits.imap_timeout_seconds),
+            max_connections: 500,
+        });
+        tasks.spawn(async move {
+            (
+                "managesieve",
+                rexmail_managesieve::serve(listener, ctx).await,
+            )
+        });
+    }
     let public_url = config.web.url(&config.server.hostname);
     if let Some(addr) = config.listen.https {
         let listener = TcpListener::bind(addr)
@@ -502,6 +522,7 @@ fn listener_list(config: &Config) -> Vec<(String, std::net::SocketAddr)> {
         ("Submission (TLS)", l.submissions),
         ("IMAP", l.imap),
         ("IMAP (TLS)", l.imaps),
+        ("ManageSieve", l.managesieve),
         ("HTTPS", l.https),
         ("HTTP", l.http),
     ]
@@ -510,14 +531,15 @@ fn listener_list(config: &Config) -> Vec<(String, std::net::SocketAddr)> {
     .collect()
 }
 
-/// Hourly cleanup: expired panel sessions, uploads nobody used and old
-/// change history.
+/// Hourly cleanup: expired panel sessions, uploads nobody used, old
+/// change history and expired records of whom an away reply went to.
 async fn maintenance(store: Store) {
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tick.tick().await;
         let done = store
             .run(|st| -> rexmail_store::Result<(usize, usize, usize)> {
+                st.sieve_seen_expire()?;
                 Ok((
                     st.delete_expired_sessions()?,
                     // Uploads live a day, as RFC 8620 suggests at least an hour.

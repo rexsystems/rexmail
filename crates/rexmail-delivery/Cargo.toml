@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 rexmail-mailauth = { version = "0.1.0", path = "../rexmail-mailauth" }
+rexmail-rules = { version = "0.1.0", path = "../rexmail-rules" }
 rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full"] }

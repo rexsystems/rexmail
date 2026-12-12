@@ -18,6 +18,6 @@ COPY --from=build /src/target/release/rexmail /usr/local/bin/rexmail
 VOLUME ["/data"]
 ENV REXMAIL_CONFIG=/data/rexmail.toml \
     REXMAIL_DATA_DIR=/data
-EXPOSE 25 465 587 143 993 443 80
+EXPOSE 25 465 587 143 993 4190 443 80
 ENTRYPOINT ["/usr/local/bin/rexmail"]
 CMD ["serve"]

@@ -52,5 +52,9 @@ reach. Status: ✅ done, 🚧 planned.
 | Malicious content in held mail | the quarantine preview shows plain text only, never HTML or pictures ✅; nobody sees another person's held mail except admins ✅ |
 | Spammers whitelisting themselves | allow lists live on the recipient's side and can't override a DMARC `p=reject` ✅ |
 | Leaking who mails whom to blocklist services | no DNS blocklists unless an admin adds them ✅ |
+| Forwarding loops and mail storms | A message that already passed through an account (its `Delivered-To`) is kept, not forwarded again; forwards nest at most 3 deep and go to 5 addresses at most ✅; spam is never forwarded ✅ |
+| Backscatter from away replies and rejects | No away reply to mail from lists, bulk senders, robots, `Auto-Submitted` mail, an empty sender or spam; one reply per sender every N days; replies are sent with an empty envelope sender so they can't bounce back ✅; a Sieve `reject` notice goes only to senders on this server, mail from elsewhere is dropped without a bounce ✅ |
+| Hostile Sieve scripts | Scripts are 64 KB at most, 20 per person, compiled with nesting limits and run with a step limit, a cap on variables and on outgoing messages; extensions that reach outside the account (include, notify, edit header, external lists) are switched off; a broken script falls back to the inbox ✅ |
+| ManageSieve login sniffed | AUTHENTICATE needs TLS first (STARTTLS), same per-IP failure counting as IMAP and SMTP; app passwords can be limited to it ✅ |
 | Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
 | Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |

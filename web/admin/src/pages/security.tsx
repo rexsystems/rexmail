@@ -339,7 +339,7 @@ function PasskeySection({ me }: { me: Me }) {
   );
 }
 
-type Protocol = "imap" | "smtp" | "jmap" | "dav";
+type Protocol = "imap" | "smtp" | "jmap" | "dav" | "sieve";
 
 interface AppPassword {
   id: number;
@@ -355,6 +355,7 @@ const protocolNames: Record<Protocol, string> = {
   smtp: "Sending mail (SMTP)",
   jmap: "JMAP and the API",
   dav: "Calendars and contacts",
+  sieve: "Filter scripts (ManageSieve)",
 };
 
 function AppPasswordSection() {

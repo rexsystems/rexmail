@@ -134,12 +134,13 @@ pub async fn run(resolver: &TokioResolver, hostname: &str, outside: &Outside) ->
     out
 }
 
-pub const MAIL_PORTS: [(u16, &str); 5] = [
+pub const MAIL_PORTS: [(u16, &str); 6] = [
     (25, "SMTP"),
     (465, "submission"),
     (587, "submission"),
     (143, "IMAP"),
     (993, "IMAPS"),
+    (4190, "ManageSieve"),
 ];
 
 async fn check_local_ports() -> Check {
@@ -175,7 +176,11 @@ async fn check_local_ports() -> Check {
              sysctl net.ipv4.ip_unprivileged_port_start=25",
         )
     } else {
-        Check::new("Mail ports free", Status::Ok, "25, 465, 587, 143 and 993")
+        Check::new(
+            "Mail ports free",
+            Status::Ok,
+            "25, 465, 587, 143, 993 and 4190",
+        )
     }
 }
 
