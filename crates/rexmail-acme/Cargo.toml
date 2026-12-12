@@ -32,3 +32,6 @@ aws-lc-rs = "1.20.0"
 base64 = "0.23.1"
 rcgen = { version = "0.14.12", features = ["x509-parser"] }
 tempfile = "3.27.0"
+rexmail-web = { path = "../rexmail-web" }
+rexmail-store = { path = "../rexmail-store" }
+rexmail-auth = { path = "../rexmail-auth" }

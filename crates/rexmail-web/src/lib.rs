@@ -1,0 +1,263 @@
+//! The web panel: a JSON API for accounts, domains, aliases, DNS and
+//! security, plus the panel's own pages, served over HTTPS.
+//!
+//! Security choices, in one place:
+//! - Sessions are random 256-bit tokens in a `__Host-` cookie that is
+//!   `Secure`, `HttpOnly` and `SameSite=Strict`. The database only keeps
+//!   their SHA-256, so a stolen database can't be used to sign in.
+//! - Every request that changes something must carry the `X-Rexmail`
+//!   header and, when the browser sends one, a matching `Origin`. Browsers
+//!   can't add that header across sites without a CORS answer, which this
+//!   server never gives.
+//! - Password logins share the per-IP limit of IMAP and SMTP. Wrong
+//!   authenticator codes count toward it too.
+//! - A second factor (authenticator app or passkey) is asked for after the
+//!   password; a passkey alone can also sign in, because it already proves
+//!   both possession and the user's PIN or fingerprint.
+//! - Pages get a strict Content-Security-Policy, no framing, HSTS and no
+//!   referrer.
+
+mod admin;
+mod assets;
+mod auth;
+mod error;
+mod me;
+mod server;
+mod session;
+mod totp;
+
+pub use server::{http_redirect, https_config, serve_https};
+
+use axum::{
+    Router,
+    extract::Request,
+    http::{HeaderValue, Method, StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{delete, get, patch, post},
+};
+use rexmail_store::Store;
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use webauthn_rs::prelude::{
+    DiscoverableAuthentication, PasskeyAuthentication, PasskeyRegistration, Url, Webauthn,
+    WebauthnBuilder,
+};
+
+/// Everything the panel needs.
+pub struct WebContext {
+    pub store: Store,
+    pub auth: Arc<rexmail_auth::Authenticator>,
+    pub hostname: String,
+    /// The address people type, like `https://mail.example.com`.
+    pub public_url: String,
+    /// The certificate in use, to show when it expires.
+    pub live_cert: Option<Arc<rexmail_tls::LiveCert>>,
+    /// The listeners, to show on the overview.
+    pub listeners: Vec<(String, SocketAddr)>,
+    pub started: Instant,
+    webauthn: Option<Webauthn>,
+    pending: Mutex<Pending>,
+}
+
+/// Short-lived state between two steps of a login or a setup.
+#[derive(Default)]
+struct Pending {
+    /// Password checked, second factor still to come.
+    tickets: HashMap<String, Ticket>,
+    /// Passkey sign-ins in progress.
+    passkey_logins: HashMap<String, (PasskeyLogin, Instant)>,
+    /// Passkeys being added, by account.
+    passkey_regs: HashMap<i64, (PasskeyRegistration, Instant)>,
+    /// Authenticator secrets shown but not confirmed yet, by account.
+    totp_setups: HashMap<i64, (Vec<u8>, Instant)>,
+}
+
+struct Ticket {
+    account_id: i64,
+    expires: Instant,
+    failures: u32,
+}
+
+enum PasskeyLogin {
+    /// Second factor for this account.
+    For(i64, PasskeyAuthentication),
+    /// Passkey alone; the passkey says whose it is.
+    Discoverable(DiscoverableAuthentication),
+}
+
+/// How long the second step of a login may take.
+const STEP_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+impl Pending {
+    fn sweep(&mut self) {
+        let now = Instant::now();
+        self.tickets.retain(|_, t| t.expires > now);
+        self.passkey_logins
+            .retain(|_, (_, at)| now.duration_since(*at) < STEP_TIMEOUT);
+        self.passkey_regs
+            .retain(|_, (_, at)| now.duration_since(*at) < STEP_TIMEOUT);
+        self.totp_setups
+            .retain(|_, (_, at)| now.duration_since(*at) < Duration::from_secs(15 * 60));
+    }
+}
+
+impl WebContext {
+    pub fn new(
+        store: Store,
+        auth: Arc<rexmail_auth::Authenticator>,
+        hostname: &str,
+        public_url: &str,
+    ) -> Self {
+        let webauthn = make_webauthn(public_url);
+        if webauthn.is_none() {
+            tracing::warn!("passkeys are off: {public_url} isn't an address they can be tied to");
+        }
+        WebContext {
+            store,
+            auth,
+            hostname: hostname.to_owned(),
+            public_url: public_url.to_owned(),
+            live_cert: None,
+            listeners: Vec::new(),
+            started: Instant::now(),
+            webauthn,
+            pending: Mutex::new(Pending::default()),
+        }
+    }
+
+    fn pending(&self) -> std::sync::MutexGuard<'_, Pending> {
+        let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        p.sweep();
+        p
+    }
+}
+
+fn make_webauthn(public_url: &str) -> Option<Webauthn> {
+    let url = Url::parse(public_url).ok()?;
+    let host = url.host_str()?.to_owned();
+    // Passkeys need a name, not an IP address.
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    WebauthnBuilder::new(&host, &url)
+        .ok()?
+        .rp_name("rexmail")
+        .build()
+        .ok()
+}
+
+/// A random token, 256 bits, URL-safe.
+pub(crate) fn random_token() -> String {
+    use base64::Engine as _;
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).expect("the system has no randomness");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
+}
+
+/// The panel's routes: the API under `/api`, the pages for everything else.
+pub fn router(ctx: Arc<WebContext>) -> Router {
+    let api = Router::new()
+        .route("/auth/login", post(auth::login))
+        .route("/auth/totp", post(auth::totp))
+        .route("/auth/passkey/start", post(auth::passkey_start))
+        .route("/auth/passkey/finish", post(auth::passkey_finish))
+        .route("/auth/logout", post(auth::logout))
+        .route("/me", get(me::get_me))
+        .route("/me/password", post(me::change_password))
+        .route("/me/name", post(me::change_name))
+        .route("/me/totp/setup", post(me::totp_setup))
+        .route("/me/totp/enable", post(me::totp_enable))
+        .route("/me/totp/disable", post(me::totp_disable))
+        .route("/me/passkeys/start", post(me::passkey_start))
+        .route("/me/passkeys/finish", post(me::passkey_finish))
+        .route("/me/passkeys/{id}", delete(me::passkey_delete))
+        .route("/overview", get(admin::overview))
+        .route("/domains", get(admin::domains).post(admin::add_domain))
+        .route("/domains/{name}", delete(admin::delete_domain))
+        .route("/domains/{name}/dns", get(admin::domain_dns))
+        .route("/accounts", get(admin::accounts).post(admin::add_account))
+        .route(
+            "/accounts/{id}",
+            patch(admin::update_account).delete(admin::delete_account),
+        )
+        .route("/accounts/{id}/password", post(admin::reset_password))
+        .route("/accounts/{id}/reset-2fa", post(admin::reset_2fa))
+        .route("/aliases", get(admin::aliases).post(admin::add_alias))
+        .route("/aliases/{address}", delete(admin::delete_alias))
+        .route("/audit", get(admin::audit))
+        .fallback(|| async { error::ApiError::not_found("this API address") })
+        .layer(middleware::from_fn(api_guard));
+    Router::new()
+        .nest("/api", api)
+        .fallback(assets::serve)
+        .layer(middleware::from_fn(security_headers))
+        .with_state(ctx)
+}
+
+/// Writes must come from the panel itself: they carry `X-Rexmail` and, if
+/// the browser says where it is, the same origin. API answers are never
+/// cached.
+async fn api_guard(req: Request, next: Next) -> Response {
+    let writes = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if writes {
+        let has_header = req.headers().contains_key("x-rexmail");
+        let origin_ok = match (req.headers().get(header::ORIGIN), request_host(&req)) {
+            (None, _) => true,
+            (Some(o), Some(h)) => {
+                o.to_str().ok().and_then(|o| o.strip_prefix("https://")) == Some(h.as_str())
+            }
+            (Some(_), None) => false,
+        };
+        if !has_header || !origin_ok {
+            return error::ApiError::new(
+                StatusCode::FORBIDDEN,
+                "this request didn't come from the panel",
+            )
+            .into_response();
+        }
+    }
+    let mut res = next.run(req).await;
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+/// The host the browser asked for: the `Host` header in HTTP/1.1, the
+/// `:authority` in HTTP/2.
+pub(crate) fn request_host<B>(req: &axum::http::Request<B>) -> Option<String> {
+    req.headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_owned)
+        .or_else(|| req.uri().authority().map(|a| a.as_str().to_owned()))
+}
+
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; \
+    base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    for (name, value) in [
+        ("content-security-policy", CSP),
+        ("strict-transport-security", "max-age=31536000"),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "no-referrer"),
+        ("cross-origin-opener-policy", "same-origin"),
+        ("cross-origin-resource-policy", "same-origin"),
+        (
+            "permissions-policy",
+            "camera=(), microphone=(), geolocation=(), payment=()",
+        ),
+    ] {
+        h.insert(name, HeaderValue::from_static(value));
+    }
+    res
+}

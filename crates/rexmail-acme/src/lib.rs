@@ -27,7 +27,7 @@ use tokio::net::TcpListener;
 pub const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
 /// The ALPN protocol name of TLS-ALPN-01.
-const ACME_TLS_ALPN: &[u8] = b"acme-tls/1";
+pub const ACME_TLS_ALPN: &[u8] = b"acme-tls/1";
 
 /// Where certificates come from and where they are kept.
 #[derive(Debug, Clone)]
@@ -41,6 +41,9 @@ pub struct Acme {
     pub challenge_listen: SocketAddr,
     /// An extra root certificate to trust for the ACME server (tests).
     pub extra_root: Option<PathBuf>,
+    /// When the web panel already listens on the challenge address, the
+    /// answers go to it instead of a listener of our own.
+    pub shared: Option<Challenges>,
 }
 
 impl Acme {
@@ -50,6 +53,7 @@ impl Acme {
             dir: data_dir.join("acme"),
             challenge_listen,
             extra_root: None,
+            shared: None,
         }
     }
 
@@ -148,17 +152,23 @@ impl Acme {
             .await
             .context("the certificate authority refused the order")?;
 
-        let listener = TcpListener::bind(self.challenge_listen)
-            .await
-            .with_context(|| {
-                format!(
-                    "cannot listen on {} to prove the name is ours; port 443 has to be free \
-                     (is a web server running?)",
-                    self.challenge_listen
-                )
-            })?;
-        let answers = Arc::new(ChallengeCerts::default());
-        let responder = tokio::spawn(respond(listener, answers.clone()));
+        let (answers, responder) = match &self.shared {
+            Some(shared) => (shared.clone(), None),
+            None => {
+                let listener = TcpListener::bind(self.challenge_listen)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "cannot listen on {} to prove the name is ours; port 443 has to \
+                             be free (is a web server running?)",
+                            self.challenge_listen
+                        )
+                    })?;
+                let answers = Challenges::default();
+                let responder = tokio::spawn(respond(listener, answers.clone()));
+                (answers, Some(responder))
+            }
+        };
         let result = async {
             let mut auths = order.authorizations();
             while let Some(auth) = auths.next().await {
@@ -188,9 +198,12 @@ impl Acme {
             Ok((key_pem, chain_pem))
         }
         .await;
-        responder.abort();
-        // Wait for the listener to close, so port 443 is free on return.
-        let _ = responder.await;
+        answers.remove(hostname);
+        if let Some(responder) = responder {
+            responder.abort();
+            // Wait for the listener to close, so port 443 is free on return.
+            let _ = responder.await;
+        }
         let (key_pem, chain_pem) = result?;
         // Both files are replaced in one step each. The key goes first, so a
         // reader never pairs a new certificate with the old key for long.
@@ -340,22 +353,28 @@ pub fn challenge_cert(hostname: &str, digest: &[u8]) -> Result<Arc<CertifiedKey>
     )))
 }
 
-#[derive(Debug, Default)]
-struct ChallengeCerts(Mutex<HashMap<String, Arc<CertifiedKey>>>);
+/// The answers to TLS-ALPN-01 checks that are going on, by host name.
+#[derive(Debug, Default, Clone)]
+pub struct Challenges(Arc<Mutex<HashMap<String, Arc<CertifiedKey>>>>);
 
-impl ChallengeCerts {
+impl Challenges {
     fn set(&self, name: &str, cert: Arc<CertifiedKey>) {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(name.to_lowercase(), cert);
     }
-}
 
-impl ResolvesServerCert for ChallengeCerts {
-    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        // Only the CA's check, which always asks for acme-tls/1, gets an
-        // answer.
+    fn remove(&self, name: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&name.to_lowercase());
+    }
+
+    /// The answer for a TLS handshake, if it is the CA's check: those
+    /// always ask for acme-tls/1 and name a host we are proving.
+    pub fn answer(&self, hello: &ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let wants_acme = hello.alpn()?.any(|p| p == ACME_TLS_ALPN);
         if !wants_acme {
             return None;
@@ -369,15 +388,43 @@ impl ResolvesServerCert for ChallengeCerts {
     }
 }
 
+impl ResolvesServerCert for Challenges {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.answer(&hello)
+    }
+}
+
+/// Certificates for a web server that shares port 443 with the ACME check:
+/// the CA's check gets its answer, everyone else the live certificate.
+#[derive(Debug)]
+pub struct HttpsCerts {
+    pub live: Arc<rexmail_tls::LiveCert>,
+    pub challenges: Option<Challenges>,
+}
+
+impl ResolvesServerCert for HttpsCerts {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let wants_acme = hello
+            .alpn()
+            .is_some_and(|mut p| p.any(|p| p == ACME_TLS_ALPN));
+        if wants_acme {
+            return self.challenges.as_ref()?.answer(&hello);
+        }
+        Some(self.live.current())
+    }
+}
+
 /// Answers TLS-ALPN-01 checks until aborted.
-async fn respond(listener: TcpListener, answers: Arc<ChallengeCerts>) {
+async fn respond(listener: TcpListener, answers: Challenges) {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let Ok(builder) = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
     else {
         return;
     };
-    let mut cfg = builder.with_no_client_auth().with_cert_resolver(answers);
+    let mut cfg = builder
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(answers));
     cfg.alpn_protocols = vec![ACME_TLS_ALPN.to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
     loop {

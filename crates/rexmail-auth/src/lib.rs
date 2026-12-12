@@ -247,6 +247,17 @@ impl Authenticator {
         !self.limiter.allowed(ip)
     }
 
+    /// Counts a failed check that isn't a password, like a wrong
+    /// authenticator code, toward the same per-IP limit.
+    pub fn note_failure(&self, ip: IpAddr) {
+        self.limiter.record_failure(ip);
+    }
+
+    /// The store logins are checked against.
+    pub fn store(&self) -> &rexmail_store::Store {
+        &self.store
+    }
+
     pub async fn login(&self, ip: IpAddr, user: &str, password: &str) -> LoginResult {
         if !self.limiter.allowed(ip) {
             return LoginResult::Blocked;

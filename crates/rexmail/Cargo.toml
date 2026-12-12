@@ -20,6 +20,7 @@ rexmail-setup = { version = "0.1.0", path = "../rexmail-setup" }
 rexmail-smtp = { version = "0.1.0", path = "../rexmail-smtp" }
 rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
 rexmail-tls = { version = "0.1.0", path = "../rexmail-tls" }
+rexmail-web = { version = "0.1.0", path = "../rexmail-web" }
 tokio = { version = "1.54.2", features = ["full"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

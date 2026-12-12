@@ -29,6 +29,8 @@ pub struct Config {
     pub tls: TlsConfig,
     #[serde(default)]
     pub limits: LimitsConfig,
+    #[serde(default)]
+    pub web: WebConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +57,12 @@ pub struct ListenConfig {
     pub imap: Option<SocketAddr>,
     /// IMAP over implicit TLS (port 993).
     pub imaps: Option<SocketAddr>,
+    /// The web panel and webmail over HTTPS (port 443).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub https: Option<SocketAddr>,
+    /// Plain HTTP, which only sends browsers on to HTTPS (port 80).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<SocketAddr>,
 }
 
 impl Default for ListenConfig {
@@ -65,6 +73,8 @@ impl Default for ListenConfig {
             submissions: Some(([0, 0, 0, 0], 465).into()),
             imap: Some(([0, 0, 0, 0], 143).into()),
             imaps: Some(([0, 0, 0, 0], 993).into()),
+            https: Some(([0, 0, 0, 0], 443).into()),
+            http: Some(([0, 0, 0, 0], 80).into()),
         }
     }
 }
@@ -88,6 +98,27 @@ pub struct TlsConfig {
     /// Where to answer the TLS-ALPN-01 challenge (port 443 by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acme_challenge: Option<SocketAddr>,
+}
+
+/// The web panel.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebConfig {
+    /// The address people type to reach the panel, for example
+    /// `https://mail.example.com`. Passkeys are tied to it. Defaults to
+    /// `https://` and the server host name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_url: Option<String>,
+}
+
+impl WebConfig {
+    /// The panel's address without a trailing slash.
+    pub fn url(&self, hostname: &str) -> String {
+        match &self.public_url {
+            Some(u) => u.trim_end_matches('/').to_owned(),
+            None => format!("https://{hostname}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,6 +231,18 @@ impl Config {
                 "tls.acme_directory must be an https:// address".into(),
             ));
         }
+        if let Some(u) = &self.web.public_url {
+            let rest = u.strip_prefix("https://").ok_or_else(|| {
+                ConfigError::Invalid("web.public_url must be an https:// address".into())
+            })?;
+            let host = rest.trim_end_matches('/');
+            if host.is_empty() || host.contains(['/', '?', '#', '@']) {
+                return Err(ConfigError::Invalid(
+                    "web.public_url must be just https:// and a host name, with an optional port"
+                        .into(),
+                ));
+            }
+        }
         if self.limits.max_message_size < 1024 {
             return Err(ConfigError::Invalid(
                 "limits.max_message_size is too small".into(),
@@ -252,5 +295,22 @@ mod tests {
         let cfg = Config::from_toml("[server]\nhostname = \"mail.example.com\"\n").unwrap();
         let again = Config::from_toml(&cfg.to_toml()).unwrap();
         assert_eq!(again.server.hostname, "mail.example.com");
+    }
+
+    #[test]
+    fn web_settings() {
+        let base = "[server]\nhostname = \"mail.x.org\"\n";
+        let cfg = Config::from_toml(base).unwrap();
+        assert_eq!(cfg.web.url("mail.x.org"), "https://mail.x.org");
+        assert_eq!(cfg.listen.https, Some(([0, 0, 0, 0], 443).into()));
+        let cfg = Config::from_toml(&format!(
+            "{base}[web]\npublic_url = \"https://panel.x.org:8443/\"\n"
+        ))
+        .unwrap();
+        assert_eq!(cfg.web.url("mail.x.org"), "https://panel.x.org:8443");
+        for bad in ["http://x.org", "https://x.org/panel", "https://"] {
+            let text = format!("{base}[web]\npublic_url = \"{bad}\"\n");
+            assert!(Config::from_toml(&text).is_err(), "{bad}");
+        }
     }
 }

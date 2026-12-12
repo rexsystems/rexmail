@@ -294,24 +294,42 @@ fn print_dns(store: &Store, config: &Config, domain: &str) -> Result<()> {
 async fn serve(config: Config) -> Result<()> {
     let store = Store::open(&config.server.data_dir)
         .with_context(|| format!("opening data dir {}", config.server.data_dir.display()))?;
-    let tls = match (
-        &config.tls.cert,
-        &config.tls.key,
-        rexmail_acme::from_config(&config),
-    ) {
-        (Some(cert), Some(key), _) => rexmail_tls::load_acceptor(cert, key)?,
-        (_, _, Some(acme)) => {
-            let hostname = config.server.hostname.clone();
-            let live = rexmail_tls::LiveCert::new(rexmail_acme::initial_cert(&acme, &hostname)?);
-            let acceptor = live.acceptor()?;
-            tokio::spawn(rexmail_acme::keep_renewed(acme, hostname, live));
-            acceptor
-        }
+    // One certificate for every listener, swapped in place on renewal.
+    let acme = rexmail_acme::from_config(&config);
+    let (live, acme) = match (&config.tls.cert, &config.tls.key, acme) {
+        (Some(cert), Some(key), _) => (
+            rexmail_tls::LiveCert::new(rexmail_tls::load_certified_key(cert, key)?),
+            None,
+        ),
+        (_, _, Some(acme)) => (
+            rexmail_tls::LiveCert::new(rexmail_acme::initial_cert(&acme, &config.server.hostname)?),
+            Some(acme),
+        ),
         _ => {
             warn!("no TLS certificate configured: using a self-signed one; mail clients will warn");
-            rexmail_tls::self_signed_acceptor(&config.server.hostname)?
+            (
+                rexmail_tls::LiveCert::new(rexmail_tls::self_signed_key(&config.server.hostname)?),
+                None,
+            )
         }
     };
+    let tls = live.acceptor()?;
+    // When the panel listens where the certificate authority checks, it
+    // answers the check itself instead of the renewal binding the port.
+    let challenges = match &acme {
+        Some(a) if config.listen.https == Some(a.challenge_listen) => {
+            Some(rexmail_acme::Challenges::default())
+        }
+        _ => None,
+    };
+    if let Some(mut acme) = acme {
+        acme.shared = challenges.clone();
+        tokio::spawn(rexmail_acme::keep_renewed(
+            acme,
+            config.server.hostname.clone(),
+            live.clone(),
+        ));
+    }
     if store.domains()?.is_empty() {
         warn!("no domains configured yet: run `rexmail domain add example.com`");
     }
@@ -379,6 +397,40 @@ async fn serve(config: Config) -> Result<()> {
         let ctx = imap.clone();
         tasks.spawn(async move { (name, rexmail_imap::serve(listener, implicit_tls, ctx).await) });
     }
+    let public_url = config.web.url(&config.server.hostname);
+    if let Some(addr) = config.listen.https {
+        let listener = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("cannot listen on {addr} for the web panel"))?;
+        info!("web panel listening on {addr} ({public_url})");
+        let mut web = rexmail_web::WebContext::new(
+            store.clone(),
+            auth.clone(),
+            &config.server.hostname,
+            &public_url,
+        );
+        web.live_cert = Some(live.clone());
+        web.listeners = listener_list(&config);
+        let app = rexmail_web::router(Arc::new(web));
+        let acceptor = rexmail_web::https_config(rexmail_acme::HttpsCerts {
+            live: live.clone(),
+            challenges: challenges.clone(),
+        })?;
+        tasks.spawn(async move {
+            (
+                "https",
+                rexmail_web::serve_https(listener, acceptor, app).await,
+            )
+        });
+    }
+    if let Some(addr) = config.listen.http {
+        let listener = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("cannot listen on {addr} for http"))?;
+        info!("http listening on {addr} (sends browsers to https)");
+        let url = public_url.clone();
+        tasks.spawn(async move { ("http", rexmail_web::http_redirect(listener, url).await) });
+    }
     if tasks.is_empty() {
         bail!("no listeners enabled in [listen]");
     }
@@ -409,4 +461,21 @@ async fn serve(config: Config) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// The listeners that are on, for the panel's overview.
+fn listener_list(config: &Config) -> Vec<(String, std::net::SocketAddr)> {
+    let l = &config.listen;
+    [
+        ("SMTP", l.smtp),
+        ("Submission", l.submission),
+        ("Submission (TLS)", l.submissions),
+        ("IMAP", l.imap),
+        ("IMAP (TLS)", l.imaps),
+        ("HTTPS", l.https),
+        ("HTTP", l.http),
+    ]
+    .into_iter()
+    .filter_map(|(name, addr)| Some((name.to_owned(), addr?)))
+    .collect()
 }

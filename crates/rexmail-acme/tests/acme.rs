@@ -557,3 +557,54 @@ async fn setup_gets_the_certificate_when_the_owner_agrees() {
     let (_, cert) = x509_parser::parse_x509_certificate(ck.cert[0].as_ref()).unwrap();
     assert_eq!(cert.issuer().to_string(), "CN=rexmail test CA");
 }
+
+#[tokio::test]
+async fn panel_answers_the_check_on_its_own_port() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (server, directory, root) = start(tmp.path()).await;
+
+    // The web panel owns the port the CA checks.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap();
+    server.state.lock().unwrap().challenge_addr = Some(port);
+    let store = rexmail_store::Store::open(&tmp.path().join("web")).unwrap();
+    let auth = Arc::new(rexmail_auth::Authenticator::new(
+        store.clone(),
+        10,
+        std::time::Duration::from_secs(60),
+    ));
+    let live = rexmail_tls::LiveCert::new(rexmail_tls::self_signed_key(HOST).unwrap());
+    let challenges = rexmail_acme::Challenges::default();
+    let ctx = rexmail_web::WebContext::new(store, auth, HOST, &format!("https://{HOST}"));
+    let tls = rexmail_web::https_config(rexmail_acme::HttpsCerts {
+        live: live.clone(),
+        challenges: Some(challenges.clone()),
+    })
+    .unwrap();
+    tokio::spawn(rexmail_web::serve_https(
+        listener,
+        tls,
+        rexmail_web::router(Arc::new(ctx)),
+    ));
+
+    let mut acme = Acme::new(&tmp.path().join("data"), &directory, port);
+    acme.extra_root = Some(root);
+    acme.shared = Some(challenges);
+    acme.create_account_after_owner_agreed(None).await.unwrap();
+    let issued = acme.issue(HOST).await;
+    let checks = server.state.lock().unwrap().checks.clone();
+    assert!(checks.is_empty(), "challenge checks failed: {checks:?}");
+    issued.unwrap();
+
+    // Browsers still get the panel, with its own certificate.
+    let res = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(format!("https://{port}/"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+}

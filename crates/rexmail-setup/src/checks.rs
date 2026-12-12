@@ -419,6 +419,54 @@ pub async fn name_servers(resolver: &TokioResolver, domain: &str) -> Vec<String>
     Vec::new()
 }
 
+/// What DNS says right now about the names and types in `wanted`, as
+/// records [`crate::plan::plan`] can compare. `None` when a lookup failed,
+/// so the caller can tell "not there" from "couldn't ask".
+pub async fn live_records(
+    resolver: &TokioResolver,
+    wanted: &[crate::records::Record],
+) -> Option<Vec<crate::records::Record>> {
+    use crate::records::Record;
+    use hickory_resolver::net::{DnsError, NetError};
+    let mut asked: Vec<(String, String)> = Vec::new();
+    let mut out = Vec::new();
+    for w in wanted {
+        let key = (w.kind.clone(), w.name.clone());
+        if asked.contains(&key) {
+            continue;
+        }
+        asked.push(key);
+        let Ok(rtype) = w.kind.parse::<RecordType>() else {
+            continue;
+        };
+        let fqdn = format!("{}.", w.name);
+        let lookup = match resolver.lookup(fqdn.as_str(), rtype).await {
+            Ok(l) => l,
+            Err(NetError::Dns(DnsError::NoRecordsFound(_))) => continue,
+            Err(_) => return None,
+        };
+        for r in lookup.answers() {
+            let rec = match &r.data {
+                RData::MX(m) => {
+                    Record::new("MX", &w.name, &m.exchange.to_utf8()).with_priority(m.preference)
+                }
+                RData::TXT(t) => {
+                    let text: Vec<u8> = t.txt_data.iter().flat_map(|s| s.iter().copied()).collect();
+                    let mut rec = Record::new("TXT", &w.name, "");
+                    rec.content = String::from_utf8_lossy(&text).into_owned();
+                    rec
+                }
+                RData::A(a) => Record::new("A", &w.name, &a.0.to_string()),
+                RData::AAAA(a) => Record::new("AAAA", &w.name, &a.0.to_string()),
+                RData::CNAME(c) => Record::new("CNAME", &w.name, &c.0.to_utf8()),
+                _ => continue,
+            };
+            out.push(rec);
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

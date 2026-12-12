@@ -11,6 +11,8 @@ submission = "0.0.0.0:587"   # your apps and mail clients (STARTTLS)
 submissions = "0.0.0.0:465"  # same, implicit TLS
 imap = "0.0.0.0:143"
 imaps = "0.0.0.0:993"
+https = "0.0.0.0:443"       # web panel and webmail
+http = "0.0.0.0:80"          # only sends browsers on to https
 
 [tls]
 # Certificates from Let's Encrypt, renewed by themselves. Turn this on with
