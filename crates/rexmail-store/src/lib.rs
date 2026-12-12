@@ -11,6 +11,7 @@ mod apppass;
 mod blob;
 mod jmap;
 mod mail;
+mod quota;
 mod rules;
 mod spam;
 pub mod time;
@@ -22,6 +23,10 @@ pub use apppass::{AppPassword, Protocol, app_password_hash};
 pub use blob::{BlobId, BlobStore};
 pub use jmap::{ChangeKind, Changes, Upload};
 pub use mail::{ListFilter, ListedMessage, MailboxCounts, Summary};
+pub use quota::{
+    AccountLimits, DomainLimits, QuotaFull, SETTING_SEND_PER_DAY, SETTING_SEND_PER_HOUR,
+    SendLimitHit, Usage,
+};
 pub use rules::{
     MAX_FORWARDS, MAX_SCRIPT_BYTES, MAX_SCRIPTS, MAX_VACATION_BYTES, MailRules, SieveScript,
     valid_script_name,

@@ -58,6 +58,16 @@ import { useMe } from "@/lib/session";
 
 const GB = 1024 ** 3;
 
+interface AccountLimits {
+  limits: { send_per_hour: number | null; send_per_day: number | null };
+  usage: {
+    sent_hour: number;
+    sent_day: number;
+    send_per_hour: number;
+    send_per_day: number;
+  };
+}
+
 function Usage({ used, quota }: { used: number; quota: number }) {
   if (!quota)
     return <span className="text-muted-foreground">{bytes(used)}</span>;
@@ -569,14 +579,34 @@ function EditForm({
   );
   const [admin, setAdmin] = useState(account.role === "admin");
   const [enabled, setEnabled] = useState(!account.disabled);
+  const limits = useQuery({
+    queryKey: ["limits", "account", account.id],
+    queryFn: () => api.get<AccountLimits>(`/accounts/${account.id}/limits`),
+  });
+  const [hour, setHour] = useState<string | null>(null);
+  const [day, setDay] = useState<string | null>(null);
+  const own = limits.data?.limits;
+  const hourValue =
+    hour ?? (own?.send_per_hour == null ? "" : String(own.send_per_hour));
+  const dayValue =
+    day ?? (own?.send_per_day == null ? "" : String(own.send_per_day));
   const save = useMutation({
-    mutationFn: () =>
-      api.patch(`/accounts/${account.id}`, {
+    mutationFn: async () => {
+      await api.patch(`/accounts/${account.id}`, {
         display_name: name.trim(),
         role: admin ? "admin" : "user",
         disabled: !enabled,
         quota_bytes: quota ? Math.round(Number(quota) * GB) : 0,
-      }),
+      });
+      if (hour !== null || day !== null) {
+        const parse = (v: string) =>
+          v.trim() === "" ? null : Math.max(0, Math.round(Number(v)));
+        await api.put(`/accounts/${account.id}/limits`, {
+          send_per_hour: parse(hourValue),
+          send_per_day: parse(dayValue),
+        });
+      }
+    },
     onSuccess: () => {
       toast.success("Saved");
       onSaved();
@@ -627,6 +657,57 @@ function EditForm({
             </span>
           </div>
         </div>
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-medium">
+            Sending to other servers
+          </legend>
+          <div className="grid grid-cols-2 gap-3">
+            {(
+              [
+                [
+                  "edit-hour",
+                  "Per hour",
+                  hourValue,
+                  setHour,
+                  limits.data?.usage.sent_hour,
+                  "in the last hour",
+                ],
+                [
+                  "edit-day",
+                  "Per day",
+                  dayValue,
+                  setDay,
+                  limits.data?.usage.sent_day,
+                  "today",
+                ],
+              ] as const
+            ).map(([id, label, value, set, sent, when]) => (
+              <div key={id} className="space-y-1.5">
+                <Label htmlFor={id} className="text-xs text-muted-foreground">
+                  {label}
+                </Label>
+                <Input
+                  id={id}
+                  type="number"
+                  min="0"
+                  className="tabular-nums"
+                  value={value}
+                  onChange={(e) => set(e.target.value)}
+                  placeholder="Server default"
+                />
+                {sent !== undefined && (
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    {sent} sent {when}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Recipients on other servers. Empty uses the server default; 0 means
+            no limit.
+          </p>
+        </fieldset>
         <label className="flex items-start justify-between gap-4 rounded-lg border p-3">
           <span className="space-y-0.5">
             <span className="block text-sm font-medium">Admin</span>

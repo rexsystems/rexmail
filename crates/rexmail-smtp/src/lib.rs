@@ -109,6 +109,8 @@ struct Session {
     /// Logged-in account id and address.
     auth: Option<(i64, String)>,
     mail_from: Option<String>,
+    /// The size the sender gave with MAIL FROM, or 0.
+    size: u64,
     rcpts: Vec<Recipient>,
     errors: u32,
 }
@@ -116,6 +118,7 @@ struct Session {
 impl Session {
     fn reset_transaction(&mut self) {
         self.mail_from = None;
+        self.size = 0;
         self.rcpts.clear();
     }
 }
@@ -170,6 +173,7 @@ pub async fn handle(
         esmtp: false,
         auth: None,
         mail_from: None,
+        size: 0,
         rcpts: Vec::new(),
         errors: 0,
     };
@@ -467,13 +471,14 @@ async fn cmd_mail(
             return send(conn, &format!("501 5.1.7 {e}")).await;
         }
     };
+    let mut size = 0;
     for (k, v) in &path.params {
         match k.as_str() {
             "SIZE" => match v.as_deref().and_then(|v| v.parse::<usize>().ok()) {
                 Some(n) if n > ctx.max_message_size => {
                     return send(conn, "552 5.3.4 Message too big").await;
                 }
-                Some(_) => {}
+                Some(n) => size = n as u64,
                 None => return send(conn, "501 5.5.4 Bad SIZE value").await,
             },
             "BODY" => match v.as_deref().map(str::to_ascii_uppercase).as_deref() {
@@ -499,6 +504,7 @@ async fn cmd_mail(
         }
     }
     s.mail_from = Some(path.address);
+    s.size = size;
     send(conn, "250 2.1.0 OK").await
 }
 
@@ -548,6 +554,15 @@ async fn cmd_rcpt(
                 )
                 .await;
             }
+            let size = s.size;
+            let full = ctx
+                .store
+                .run(move |st| st.quota_check(account_id, size))
+                .await
+                .unwrap_or(None);
+            if full.is_some() {
+                return send(conn, "452 4.2.2 The mailbox is full; try again later").await;
+            }
             s.rcpts.push(Recipient::Local(account_id));
             send(conn, "250 2.1.5 OK").await
         }
@@ -556,13 +571,34 @@ async fn cmd_rcpt(
             send(conn, "550 5.1.1 No such user here").await
         }
         Ok(Route::Remote) if s.mode.is_submission() && s.auth.is_some() => {
-            s.rcpts.push(Recipient::Remote(addr));
+            let mut rcpts = s.rcpts.clone();
+            rcpts.push(Recipient::Remote(addr));
+            let account_id = s.auth.as_ref().map_or(0, |a| a.0);
+            let n = rexmail_delivery::remote_count(&rcpts);
+            let hit = ctx
+                .store
+                .run(move |st| st.send_limit_check(account_id, n))
+                .await
+                .unwrap_or(None);
+            if let Some(hit) = hit {
+                info!(session = s.id, "sending limit: {hit}");
+                return send(conn, &format!("451 4.7.1 {}", capitalize(&hit.to_string()))).await;
+            }
+            s.rcpts = rcpts;
             send(conn, "250 2.1.5 OK").await
         }
         Ok(Route::Remote) => {
             s.errors += 1;
             send(conn, "554 5.7.1 Relay access denied").await
         }
+    }
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
     }
 }
 
@@ -723,14 +759,15 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
             // Mail from logged-in users: the From header must be theirs
             // too, and the message gets the Date and Message-ID headers it
             // lacks.
-            let (body, sign_as) = match account {
+            let (body, sign_as, remote) = match account {
                 Some(id) => {
                     let p = delivery.prepare(st, id, body, session)?;
-                    (p.message, p.sign_as)
+                    let remote = delivery.check_send_limit(st, id, &rcpts)?;
+                    (p.message, p.sign_as, remote)
                 }
-                None => (body, None),
+                None => (body, None, 0),
             };
-            Ok::<_, SubmitError>(delivery.finish(
+            let counts = delivery.finish(
                 st,
                 &mail_from,
                 &rcpts,
@@ -738,7 +775,11 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
                 &body,
                 sign_as.as_deref(),
                 spam_check.as_ref(),
-            )?)
+            )?;
+            if let Some(id) = account {
+                st.record_send(id, remote)?;
+            }
+            Ok::<_, SubmitError>(counts)
         })
         .await;
     match res {
@@ -757,6 +798,10 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
                 "550 5.7.1 The From header must show an address you may send as",
             )
             .await
+        }
+        Err(SubmitError::SendLimit(hit)) => {
+            info!(session, "sending limit: {hit}");
+            send(conn, &format!("451 4.7.1 {}", capitalize(&hit.to_string()))).await
         }
         Err(e) => {
             warn!(session, "delivery failed: {e}");

@@ -223,7 +223,7 @@ async fn read_command(conn: &mut Conn, limit: usize, wait: Duration) -> io::Resu
 fn capabilities(ctx: &ImapContext, tls: bool, authed: bool) -> String {
     let mut c = String::from("IMAP4rev1 LITERAL+ SASL-IR ID ENABLE IDLE NAMESPACE UNSELECT");
     if authed {
-        c.push_str(" UIDPLUS MOVE SPECIAL-USE CHILDREN");
+        c.push_str(" UIDPLUS MOVE SPECIAL-USE CHILDREN QUOTA QUOTA=RES-STORAGE");
     } else if tls {
         c.push_str(" AUTH=PLAIN");
     } else {
@@ -561,6 +561,10 @@ async fn dispatch(conn: &mut Conn, ctx: &Arc<ImapContext>, s: &mut Session, cmd:
         }
         "APPEND" => append(conn, ctx, s, &cmd).await,
         "IDLE" => idle(conn, ctx, s, &cmd).await,
+        "GETQUOTA" | "GETQUOTAROOT" => get_quota(conn, ctx, s, &cmd, name == "GETQUOTAROOT").await,
+        "SETQUOTA" => Err(Failure::No(
+            "[NOPERM] Only an administrator can change quotas".into(),
+        )),
         _ if s.selected.is_none() => bad("Select a mailbox first"),
         "CLOSE" | "UNSELECT" => {
             let sel = s.selected.take().expect("selected");
@@ -1075,13 +1079,19 @@ async fn append(conn: &mut Conn, ctx: &ImapContext, s: &mut Session, cmd: &Comma
             let Some(mb) = st.mailbox(acc, &name)? else {
                 return Ok(None);
             };
+            if st.quota_check(acc, message.len() as u64)?.is_some() {
+                return Ok(Some(None));
+            }
             let blob = st.put_blob(&message)?;
             let uid = st.append(mb.id, &blob, message.len() as u32, date, &flags)?;
-            Ok(Some((mb.uid_validity, uid)))
+            Ok(Some(Some((mb.uid_validity, uid))))
         })
         .await?;
-    let Some((validity, uid)) = res else {
+    let Some(res) = res else {
         return Err(Failure::No("[TRYCREATE] No such mailbox".into()));
+    };
+    let Some((validity, uid)) = res else {
+        return Err(Failure::No("[OVERQUOTA] The mailbox is full".into()));
     };
     let mut out = Vec::new();
     refresh(ctx, s, &mut out, true).await?;
@@ -1092,6 +1102,67 @@ async fn append(conn: &mut Conn, ctx: &ImapContext, s: &mut Session, cmd: &Comma
             cmd.tag
         ),
     );
+    write_out(conn, &out).await?;
+    Ok(Flow::Continue)
+}
+
+/// GETQUOTA and GETQUOTAROOT (RFC 9208). The account has one quota root,
+/// "", which counts every mailbox: its own quota, or its domain's when it
+/// has none of its own.
+async fn get_quota(
+    conn: &mut Conn,
+    ctx: &ImapContext,
+    s: &mut Session,
+    cmd: &Command,
+    by_mailbox: bool,
+) -> Res {
+    let arg = if by_mailbox {
+        mailbox_arg(cmd, 0)?
+    } else {
+        arg_text(cmd, 0)?
+    };
+    let acc = account_id(s);
+    let mailbox = arg.clone();
+    let (exists, usage) = ctx
+        .store
+        .run(move |st| -> Result<_, StoreError> {
+            let exists = !by_mailbox || st.mailbox(acc, &mailbox)?.is_some();
+            Ok((exists, st.usage(acc)?))
+        })
+        .await?;
+    if !exists {
+        return Err(Failure::No("[NONEXISTENT] No such mailbox".into()));
+    }
+    let limit = if usage.quota_bytes > 0 {
+        Some((usage.used_bytes, usage.quota_bytes))
+    } else if usage.domain_quota_bytes > 0 {
+        Some((usage.domain_used_bytes, usage.domain_quota_bytes))
+    } else {
+        None
+    };
+    let mut out = Vec::new();
+    if by_mailbox {
+        let mut l = b"* QUOTAROOT ".to_vec();
+        write::astring(&mut l, &arg);
+        if limit.is_some() {
+            l.extend_from_slice(b" \"\"");
+        }
+        l.extend_from_slice(b"\r\n");
+        out.extend_from_slice(&l);
+    } else if !arg.is_empty() || limit.is_none() {
+        return Err(Failure::No("[NONEXISTENT] No such quota root".into()));
+    }
+    if let Some((used, max)) = limit {
+        line(
+            &mut out,
+            &format!(
+                "* QUOTA \"\" (STORAGE {} {})",
+                used.div_ceil(1024),
+                max / 1024
+            ),
+        );
+    }
+    line(&mut out, &format!("{} OK {} completed", cmd.tag, cmd.name));
     write_out(conn, &out).await?;
     Ok(Flow::Continue)
 }
@@ -1499,13 +1570,27 @@ async fn copy(
             let pairs = if is_move {
                 st.move_messages(id, &uids, to.id)?
             } else {
+                let size: u64 = st
+                    .messages(id)?
+                    .iter()
+                    .filter(|m| uids.contains(&m.uid))
+                    .map(|m| u64::from(m.size))
+                    .sum();
+                if st.quota_check(acc, size)?.is_some() {
+                    return Ok(Some(None));
+                }
                 st.copy(id, &uids, to.id)?
             };
-            Ok(Some((to.uid_validity, pairs)))
+            Ok(Some(Some((to.uid_validity, pairs))))
         })
         .await?;
-    let Some((validity, pairs)) = res else {
+    let Some(res) = res else {
         return Err(Failure::No("[TRYCREATE] No such mailbox".into()));
+    };
+    let Some((validity, pairs)) = res else {
+        return Err(Failure::No(
+            "[OVERQUOTA] The mailbox has no room for these messages".into(),
+        ));
     };
     let code = if pairs.is_empty() {
         String::new()

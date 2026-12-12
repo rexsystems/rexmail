@@ -8,7 +8,8 @@
 
 use rexmail_mailauth::{Signer, header_facts};
 use rexmail_store::{
-    Destination, SpamCheck, Store, StoreError, domain_of, normalize_address, now, time::rfc5322,
+    Destination, SendLimitHit, SpamCheck, Store, StoreError, domain_of, normalize_address, now,
+    time::rfc5322,
 };
 use std::sync::{
     Arc,
@@ -60,6 +61,8 @@ pub enum SubmitError {
     NoSuchUser(String),
     #[error("too many recipients")]
     TooManyRecipients,
+    #[error("{0}")]
+    SendLimit(SendLimitHit),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -87,6 +90,47 @@ pub struct Submitted {
 }
 
 static MESSAGE_IDS: AtomicU64 = AtomicU64::new(1);
+
+/// How many different addresses on other servers are among `rcpts`.
+pub fn remote_count(rcpts: &[Recipient]) -> u64 {
+    let mut seen: Vec<&str> = Vec::new();
+    for r in rcpts {
+        if let Recipient::Remote(a) = r
+            && !seen.contains(&a.as_str())
+        {
+            seen.push(a);
+        }
+    }
+    seen.len() as u64
+}
+
+fn mib(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+}
+
+/// The note a full or nearly full mailbox gets.
+fn quota_notice(hostname: &str, to: &str, level: u8, used: u64, quota: u64) -> Vec<u8> {
+    let (subject, body) = if level >= 100 {
+        (
+            "Your mailbox is full",
+            "Your mailbox has reached its storage limit. Other servers can't deliver new mail to you until you delete some messages or empty the Trash and Junk folders.",
+        )
+    } else {
+        (
+            "Your mailbox is almost full",
+            "Your mailbox has used 90% of its storage. Delete some messages or empty the Trash and Junk folders so new mail keeps arriving.",
+        )
+    };
+    format!(
+        "From: Mail server <postmaster@{domain}>\r\nTo: <{to}>\r\nSubject: {subject}\r\nDate: {date}\r\nMessage-ID: <quota.{ts:x}@{hostname}>\r\nAuto-Submitted: auto-generated\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n\r\nUsed: {used} of {quota}.\r\n",
+        domain = domain_of(to),
+        date = rfc5322(now()),
+        ts = now(),
+        used = mib(used),
+        quota = mib(quota),
+    )
+    .into_bytes()
+}
 
 /// How many times a message may be forwarded on from this server.
 const MAX_FORWARD_DEPTH: u8 = 3;
@@ -290,6 +334,7 @@ impl Delivery {
                 }
                 let junk = matches!(to, Destination::Junk);
                 self.apply_rules(st, *id, mail_from, local, &blob, junk, spam, depth)?;
+                self.warn_about_quota(st, *id)?;
             }
         }
         if !remote.is_empty() {
@@ -299,6 +344,45 @@ impl Delivery {
             }
         }
         Ok((accounts.len(), remote.len()))
+    }
+
+    /// Tells an account in its inbox when its mailbox reaches 90% and
+    /// 100% of its quota. Mail keeps arriving at a full mailbox once a
+    /// server took it; SMTP refuses new mail for it before that.
+    fn warn_about_quota(&self, st: &Store, account_id: i64) -> rexmail_store::Result<()> {
+        let Some(level) = st.quota_warning_due(account_id)? else {
+            return Ok(());
+        };
+        let Some(info) = st.account_info(account_id)? else {
+            return Ok(());
+        };
+        let notice = quota_notice(
+            &self.hostname,
+            &info.address,
+            level,
+            info.used_bytes,
+            info.quota_bytes,
+        );
+        let blob = st.put_blob(&notice)?;
+        st.deliver_to_inbox(account_id, &blob, notice.len() as u32)?;
+        st.set_quota_notice(account_id, level)?;
+        info!(account = info.address, level, "quota warning sent");
+        Ok(())
+    }
+
+    /// Counts the different addresses on other servers among `rcpts` and
+    /// checks them against the account's and its domain's sending limits.
+    pub fn check_send_limit(
+        &self,
+        st: &Store,
+        account_id: i64,
+        rcpts: &[Recipient],
+    ) -> Result<u64, SubmitError> {
+        let n = remote_count(rcpts);
+        match st.send_limit_check(account_id, n)? {
+            Some(hit) => Err(SubmitError::SendLimit(hit)),
+            None => Ok(n),
+        }
     }
 
     /// Runs the account's forwarding, away reply and Sieve script on a
@@ -485,6 +569,7 @@ impl Delivery {
                 }
                 let tag = account_id as u64;
                 let p = this.prepare(st, account_id, message, tag)?;
+                let remote = this.check_send_limit(st, account_id, &routed)?;
                 let received = this.received("localhost", via, tag);
                 let (local, queued) = this.finish(
                     st,
@@ -495,10 +580,16 @@ impl Delivery {
                     p.sign_as.as_deref(),
                     None,
                 )?;
+                st.record_send(account_id, remote)?;
                 let mut sent_uid = None;
-                if keep_sent && let Some(sent) = st.mailbox(account_id, "Sent")? {
-                    let mut copy = received.into_bytes();
-                    copy.extend_from_slice(&p.message);
+                let mut copy = received.into_bytes();
+                copy.extend_from_slice(&p.message);
+                // A full mailbox doesn't stop the message, only its copy.
+                let room = st.quota_check(account_id, copy.len() as u64)?.is_none();
+                if keep_sent
+                    && room
+                    && let Some(sent) = st.mailbox(account_id, "Sent")?
+                {
                     let blob = st.put_blob(&copy)?;
                     sent_uid = Some(st.append(
                         sent.id,
@@ -733,5 +824,54 @@ mod tests {
             .sum();
         assert_eq!(total, 1);
         assert!(st.due(10).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sending_limits_and_full_mailboxes() {
+        let (_d, dl, a, b) = setup();
+        dl.store.set_default_send_limits(1, 0).unwrap();
+        let send = |to: Vec<&str>| {
+            dl.submit(
+                a,
+                to.into_iter().map(String::from).collect(),
+                msg("alice@example.com"),
+                "HTTPSA",
+                true,
+            )
+        };
+        send(vec!["x@remote.example", "bob@example.com"])
+            .await
+            .unwrap();
+        let err = send(vec!["y@remote.example"]).await.unwrap_err();
+        assert!(matches!(err, SubmitError::SendLimit(_)), "{err}");
+        // Mail on this server is never held back.
+        send(vec!["bob@example.com"]).await.unwrap();
+
+        // A full mailbox keeps no Sent copy, and its owner hears about it
+        // once.
+        dl.store.set_quota(a, 300).unwrap();
+        let r = send(vec!["bob@example.com"]).await.unwrap();
+        assert_eq!(r.sent_uid, None);
+        // Sized so the next message fills bob's mailbox past 90% and the
+        // one after past 100%.
+        let inbox = dl.store.mailbox(b, "INBOX").unwrap().unwrap();
+        let one = u64::from(dl.store.messages(inbox.id).unwrap()[0].size);
+        let used = dl.store.usage(b).unwrap().used_bytes;
+        dl.store.set_quota(b, used + one + one / 20).unwrap();
+        for _ in 0..2 {
+            send(vec!["bob@example.com"]).await.unwrap();
+        }
+        let notices = dl
+            .store
+            .messages(inbox.id)
+            .unwrap()
+            .iter()
+            .filter(|m| {
+                String::from_utf8(dl.store.read_blob(&m.blob).unwrap())
+                    .unwrap()
+                    .contains("Subject: Your mailbox is")
+            })
+            .count();
+        assert_eq!(notices, 2, "one at 90% and one when full");
     }
 }

@@ -28,7 +28,7 @@ options. rexmail aims for:
 | SMTP inbound (port 25) | ✅ local delivery, aliases, size limits, STARTTLS, relay protection |
 | SMTP submission (587 / 465) | ✅ STARTTLS and implicit TLS, AUTH PLAIN/LOGIN, send-as checks on MAIL FROM and the From header, outbound queue |
 | Outbound delivery | ✅ MX lookup (null MX, implicit MX), opportunistic STARTTLS, retries for 5 days, bounces |
-| IMAP (143 / 993) | ✅ IMAP4rev1 with STARTTLS and implicit TLS, LOGIN / AUTHENTICATE PLAIN (TLS only), folders with special-use, FETCH (envelope, body structure, sections), SEARCH, STORE, COPY, MOVE, UIDPLUS, IDLE, LITERAL+ |
+| IMAP (143 / 993) | ✅ IMAP4rev1 with STARTTLS and implicit TLS, LOGIN / AUTHENTICATE PLAIN (TLS only), folders with special-use, FETCH (envelope, body structure, sections), SEARCH, STORE, COPY, MOVE, UIDPLUS, IDLE, LITERAL+, QUOTA |
 | Storage | ✅ SQLite metadata + deduplicated, zstd-compressed message files |
 | Setup wizard | ✅ `rexmail setup`: checks the server (ports, outgoing port 25, clock, reverse DNS, spam blocklists), writes the config, makes the first account and DKIM keys, sets the DNS records through the Cloudflare API (shows every change first, merges SPF, never replaces a record pointing elsewhere without asking) or lists them for other providers, gets a Let's Encrypt certificate once you agree to its terms |
 | Certificates | ✅ ACME with TLS-ALPN-01 on port 443 (no web server needed), renewed in the background a third of the way before expiry and swapped in without a restart |
@@ -44,6 +44,7 @@ options. rexmail aims for:
 | Quarantine and per-user spam settings | ✅ Each person picks their own Junk and quarantine scores, keeps allow and block lists, previews held mail as plain text and releases or deletes it; admins keep server-wide lists and see every held message; held mail expires after 30 days |
 | Forwarding, away reply and Sieve | ✅ Each person can forward to up to five addresses (with or without a copy), set an away reply with dates and one answer per sender every few days, and write Sieve scripts (RFC 5228 with fileinto, flags, vacation, reject, body, regex and more) in the panel or from mail apps over ManageSieve (RFC 5804, port 4190) |
 | TLS between servers | ✅ Admin rules per destination (never, when offered, always, or always with a checked certificate), MTA-STS policies of other domains honored (RFC 8461), and each person can insist on TLS for the mail they get and the mail they send |
+| Quotas and sending limits | ✅ Storage per mailbox and per domain, default mailbox size and most accounts per domain, recipients on other servers per hour and per day for each person and each domain; a full mailbox refuses new mail during SMTP (452) and in IMAP (`OVERQUOTA`), warnings in the inbox at 90% and 100%, IMAP QUOTA (RFC 9208) and JMAP quotas (RFC 9425) for mail apps |
 
 ## Quick start
 

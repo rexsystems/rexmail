@@ -574,3 +574,105 @@ async fn mailboxes_that_ask_for_tls_refuse_plain_mail() {
             .starts_with("250")
     );
 }
+
+#[tokio::test]
+async fn full_mailboxes_refuse_new_mail() {
+    let e = env();
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    e.store.set_quota(alice.id, 1000).unwrap();
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO sender.example.org").await;
+    // A message bigger than the room left is refused when its size is known.
+    assert!(
+        c.cmd("MAIL FROM:<x@sender.example.org> SIZE=5000")
+            .await
+            .starts_with("250")
+    );
+    let r = c.cmd("RCPT TO:<alice@example.com>").await;
+    assert!(r.starts_with("452 4.2.2"), "{r}");
+    assert!(c.cmd("RCPT TO:<bob@example.com>").await.starts_with("250"));
+    c.cmd("RSET").await;
+
+    // A full mailbox refuses any message.
+    let inbox = e.store.mailbox(alice.id, "INBOX").unwrap().unwrap();
+    let blob = e.store.put_blob(b"x").unwrap();
+    e.store.append(inbox.id, &blob, 1000, 0, &[]).unwrap();
+    assert!(
+        c.cmd("MAIL FROM:<x@sender.example.org>")
+            .await
+            .starts_with("250")
+    );
+    let r = c.cmd("RCPT TO:<alice@example.com>").await;
+    assert!(r.starts_with("452 4.2.2"), "{r}");
+}
+
+#[tokio::test]
+async fn sending_limits_hold_back_signed_in_users() {
+    let e = env();
+    e.store.set_default_send_limits(2, 0).unwrap();
+    let addr = start(e.ctx.clone(), Mode::Submission).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO client").await;
+    assert!(c.cmd("STARTTLS").await.starts_with("220"));
+    let tls = tls_connector(&e.cert)
+        .connect("mail.example.com".try_into().unwrap(), c.io.into_inner())
+        .await
+        .unwrap();
+    let mut c = Client {
+        io: BufReader::new(tls),
+    };
+    c.cmd("EHLO client").await;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let login = STANDARD.encode(format!("\0alice@example.com\0{PASSWORD}"));
+    assert!(
+        c.cmd(&format!("AUTH PLAIN {login}"))
+            .await
+            .starts_with("235")
+    );
+
+    assert!(
+        c.cmd("MAIL FROM:<alice@example.com>")
+            .await
+            .starts_with("250")
+    );
+    for to in ["a@remote.example", "b@remote.example", "bob@example.com"] {
+        let r = c.cmd(&format!("RCPT TO:<{to}>")).await;
+        assert!(r.starts_with("250"), "{to}: {r}");
+    }
+    // Mail to people on this server doesn't count; the third outside
+    // address does.
+    let r = c.cmd("RCPT TO:<c@remote.example>").await;
+    assert!(r.starts_with("451 4.7.1") && r.contains("per hour"), "{r}");
+    assert!(c.cmd("DATA").await.starts_with("354"));
+    let r = c
+        .cmd("From: alice@example.com\r\nSubject: hi\r\n\r\nbody\r\n.")
+        .await;
+    assert!(r.starts_with("250"), "{r}");
+
+    // Both sends are counted, so the next outside address waits.
+    assert!(
+        c.cmd("MAIL FROM:<alice@example.com>")
+            .await
+            .starts_with("250")
+    );
+    let r = c.cmd("RCPT TO:<d@remote.example>").await;
+    assert!(r.starts_with("451 4.7.1"), "{r}");
+    assert!(c.cmd("RCPT TO:<bob@example.com>").await.starts_with("250"));
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    assert_eq!(e.store.usage(alice.id).unwrap().sent_hour, 2);
+}

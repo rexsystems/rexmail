@@ -22,7 +22,8 @@ reach. Status: ✅ done, 🚧 planned.
 | An admin locking everyone out | The last admin can't be removed, and admins can't change their own role, turn themselves off or delete themselves ✅ |
 | Stolen database file | Password hashes are Argon2id ✅; authenticator app secrets are stored unencrypted, like most servers do, so the data directory must stay private 🚧 encryption at rest |
 | Our server used to reach internal services | Outbound delivery refuses loopback, private and link-local addresses from DNS ✅ |
-| Compromised account used for spam | Sending rate limits and alerts 🚧 |
+| Compromised account used for spam | Recipients on other servers limited per hour and per day for each account and each domain, with server defaults; SMTP answers 451 at RCPT and DATA, the webmail and APIs answer 429 ✅; alerts to admins 🚧 |
+| One account filling the disk | Storage quotas per mailbox and per domain checked before SMTP accepts mail, on IMAP APPEND and COPY, on drafts and JMAP imports; a message already accepted is still delivered, so a mailbox can go slightly over ✅ |
 | Forged mail in our name | Outgoing mail is DKIM-signed with the From domain ✅; suggested SPF `-all` and DMARC records ✅ (DMARC starts at `p=none` with reports to the admin, to raise to `quarantine` once the reports are clean); checking SPF/DKIM/DMARC on incoming mail ✅ |
 | Theft of DKIM private keys | Keys live only in the data directory's database, never in logs or debug output ✅; data directory permissions and key rotation command 🚧 |
 | Leak of the DNS API token used by setup | The wizard asks for a token limited to one zone's DNS, reads it without echo (or from an environment variable), keeps it only in memory, and never prints it, even in errors ✅ |

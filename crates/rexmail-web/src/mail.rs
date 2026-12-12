@@ -1202,6 +1202,12 @@ pub async fn save_draft(
         .store
         .run(move |st| -> ApiResult<u32> {
             let drafts = special_mailbox(st, account, "Drafts")?;
+            if st.quota_check(account, built.raw.len() as u64)?.is_some() {
+                return Err(ApiError::new(
+                    axum::http::StatusCode::INSUFFICIENT_STORAGE,
+                    "Your mailbox is full. Delete some messages to save drafts.",
+                ));
+            }
             let blob = st.put_blob(&built.raw)?;
             let uid = st.append(
                 drafts.id,
@@ -1223,6 +1229,13 @@ impl From<SubmitError> for ApiError {
     fn from(e: SubmitError) -> Self {
         match e {
             SubmitError::Store(StoreError::Invalid(m)) => ApiError::bad_request(m),
+            SubmitError::SendLimit(hit) => {
+                let mut m = hit.to_string();
+                if let Some(c) = m.get_mut(0..1) {
+                    c.make_ascii_uppercase();
+                }
+                ApiError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, m)
+            }
             SubmitError::Store(e) => ApiError::from(e),
             other => ApiError::bad_request(other.to_string()),
         }

@@ -1,6 +1,7 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ForwardIcon,
+  GaugeIcon,
   LockIcon,
   ActivityIcon,
   ArchiveIcon,
@@ -30,6 +31,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { toast } from "sonner";
 
 import { Logo } from "@/components/logo";
+import { Meter } from "@/components/meter";
 import { ComposeProvider, useCompose } from "@/components/mail/compose";
 import {
   AlertDialog,
@@ -50,6 +52,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { api, type Me } from "@/lib/api";
+import { bytes } from "@/lib/format";
 import { type Folder, folderLabel, type Role, useFolders } from "@/lib/mail";
 import { useSignOut } from "@/lib/session";
 import { cn } from "@/lib/utils";
@@ -60,6 +63,7 @@ const adminLinks = [
   { to: "/accounts", label: "Accounts", icon: UsersIcon },
   { to: "/aliases", label: "Aliases", icon: AtSignIcon },
   { to: "/relays", label: "Relay hosts", icon: WaypointsIcon },
+  { to: "/limits", label: "Quotas and limits", icon: GaugeIcon },
   { to: "/tls", label: "TLS between servers", icon: LockIcon },
   { to: "/spam/server", label: "Spam and quarantine", icon: ShieldBanIcon },
   { to: "/audit", label: "Activity", icon: ActivityIcon },
@@ -85,6 +89,45 @@ type FolderDialog =
   | { kind: "rename"; folder: Folder }
   | { kind: "delete"; folder: Folder }
   | null;
+
+interface Usage {
+  used_bytes: number;
+  quota_bytes: number;
+  domain_used_bytes: number;
+  domain_quota_bytes: number;
+}
+
+/** How full the mailbox is, under the folders. */
+function StorageUsage() {
+  const usage = useQuery({
+    queryKey: ["mail", "usage"],
+    queryFn: () => api.get<Usage>("/me/usage"),
+    refetchInterval: 60_000,
+  });
+  const u = usage.data;
+  if (!u) return null;
+  const [used, max] = u.quota_bytes
+    ? [u.used_bytes, u.quota_bytes]
+    : [u.domain_used_bytes, u.domain_quota_bytes];
+  const full = max > 0 && used >= max;
+  return (
+    <div className="mx-2 mt-5 space-y-1.5 border-t border-sidebar-border pt-3">
+      <p className="flex justify-between text-xs text-muted-foreground">
+        <span>{u.quota_bytes || !max ? "Storage" : "Domain storage"}</span>
+        <span className="tabular-nums">
+          {bytes(used)}
+          {max > 0 && ` of ${bytes(max)}`}
+        </span>
+      </p>
+      {max > 0 && <Meter used={used} max={max} />}
+      {full && (
+        <p className="text-xs text-destructive">
+          Full. New mail from other servers waits until you delete some.
+        </p>
+      )}
+    </div>
+  );
+}
 
 function MailNav({ onNavigate }: { onNavigate?: () => void }) {
   const folders = useFolders();
@@ -207,6 +250,7 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
       {custom.length === 0 && (
         <p className="px-2 py-1 text-xs text-muted-foreground">None yet</p>
       )}
+      <StorageUsage />
 
       <AlertDialog
         open={dialog !== null}

@@ -264,6 +264,7 @@ fn send_error(e: SubmitError) -> MethodResult<Value> {
             "invalidRecipients": [a],
             "description": "there's no such mailbox on this server",
         }),
+        SubmitError::SendLimit(hit) => set_error("forbiddenToSend", hit.to_string()),
         SubmitError::Store(e) => return Err(e.into()),
     })
 }

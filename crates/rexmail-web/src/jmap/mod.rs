@@ -18,6 +18,7 @@ mod blob;
 mod email;
 mod email_set;
 mod mailbox;
+mod quota;
 pub(crate) mod submission;
 
 use crate::{WebContext, session::ClientIp};
@@ -44,6 +45,7 @@ use std::{
 pub(crate) const CORE: &str = "urn:ietf:params:jmap:core";
 pub(crate) const MAIL: &str = "urn:ietf:params:jmap:mail";
 pub(crate) const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
+pub(crate) const QUOTA: &str = "urn:ietf:params:jmap:quota";
 
 /// Largest API request body.
 const MAX_REQUEST: usize = 10 * 1024 * 1024;
@@ -307,6 +309,7 @@ async fn session(State(ctx): State<Arc<WebContext>>, user: JmapUser) -> Response
             },
             MAIL: {},
             SUBMISSION: {},
+            QUOTA: {},
         },
         "accounts": {
             &aid: {
@@ -326,10 +329,11 @@ async fn session(State(ctx): State<Arc<WebContext>>, user: JmapUser) -> Response
                         "maxDelayedSend": 0,
                         "submissionExtensions": {},
                     },
+                    QUOTA: {},
                 },
             },
         },
-        "primaryAccounts": { MAIL: &aid, SUBMISSION: &aid },
+        "primaryAccounts": { MAIL: &aid, SUBMISSION: &aid, QUOTA: &aid },
         "username": user.address,
         "apiUrl": format!("{base}/jmap/api"),
         "downloadUrl": format!("{base}/jmap/download/{{accountId}}/{{blobId}}/{{name}}?type={{type}}"),
@@ -534,6 +538,9 @@ fn dispatch(call: &mut Call<'_>, name: &str, args: &Map<String, Value>) -> Metho
         "EmailSubmission/changes" => one(submission::changes(call, args)),
         "EmailSubmission/query" => one(submission::query(call, args)),
         "EmailSubmission/set" => submission::set(call, args),
+        "Quota/get" => one(quota::get(call, args)),
+        "Quota/changes" => one(quota::changes(call, args)),
+        "Quota/query" => one(quota::query(call, args)),
         _ => Err(MethodError::new(
             "unknownMethod",
             format!("this server doesn't know {name}"),
@@ -897,7 +904,7 @@ async fn api(
     };
     for cap in using {
         match cap.as_str() {
-            Some(CORE | MAIL | SUBMISSION) => {}
+            Some(CORE | MAIL | SUBMISSION | QUOTA) => {}
             Some(other) => {
                 return problem(
                     StatusCode::BAD_REQUEST,

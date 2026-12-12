@@ -22,6 +22,7 @@ mod assets;
 mod auth;
 mod error;
 mod jmap;
+mod limits;
 mod mail;
 mod me;
 mod rules;
@@ -210,6 +211,14 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         )
         .route("/me/sieve/{name}/rename", post(rules::rename_script))
         .route("/me/tls", get(tls::get_mine).put(tls::set_mine))
+        .route("/me/usage", get(limits::my_usage))
+        .route("/limits", get(limits::overview))
+        .route("/limits/defaults", put(limits::set_defaults))
+        .route("/domains/{name}/limits", put(limits::set_domain))
+        .route(
+            "/accounts/{id}/limits",
+            get(limits::get_account).put(limits::set_account),
+        )
         .route("/me/spam", get(spam::get_spam).put(spam::set_spam))
         .route("/me/spam/lists", post(spam::add_list))
         .route("/me/spam/lists/{id}", delete(spam::delete_list))

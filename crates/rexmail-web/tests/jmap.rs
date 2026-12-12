@@ -503,3 +503,38 @@ async fn push_tells_about_new_mail() {
     let next = String::from_utf8(next.to_vec()).unwrap();
     assert!(next.contains("\"Email\""), "{next}");
 }
+
+#[tokio::test]
+async fn quotas() {
+    let s = start().await;
+    let ana = Jmap::new(&s, "ana@example.com").await;
+    let id = s
+        .store
+        .account_by_address("ana@example.com")
+        .unwrap()
+        .unwrap()
+        .id;
+    let q = ana.one("Quota/get", json!({ "ids": null })).await;
+    assert_eq!(q["list"], json!([]));
+    s.store.set_quota(id, 100).unwrap();
+    let q = ana.one("Quota/get", json!({ "ids": null })).await;
+    assert_eq!(q["list"][0]["hardLimit"], 100);
+    assert_eq!(q["list"][0]["resourceType"], "octets");
+    let q = ana.one("Quota/query", json!({})).await;
+    assert_eq!(q["ids"], json!(["account"]));
+
+    let drafts = ana.mailbox("drafts").await;
+    let set = ana
+        .one(
+            "Email/set",
+            json!({ "create": { "d": {
+                "mailboxIds": { drafts: true },
+                "from": [{ "email": "ana@example.com" }],
+                "subject": "A long draft",
+                "textBody": [{ "partId": "1", "type": "text/plain" }],
+                "bodyValues": { "1": { "value": "x".repeat(500) } },
+            } } }),
+        )
+        .await;
+    assert_eq!(set["notCreated"]["d"]["type"], "overQuota", "{set}");
+}

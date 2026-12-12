@@ -58,6 +58,8 @@ const MIGRATIONS: &[&str] = &[
     crate::rules::MIGRATION,
     // 8: TLS rules for mail between servers.
     crate::tls::MIGRATION,
+    // 9: domain limits, sending limits and quota warnings.
+    crate::quota::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

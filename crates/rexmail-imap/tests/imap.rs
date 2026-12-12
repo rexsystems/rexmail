@@ -366,3 +366,46 @@ async fn limits() {
     assert!(last_line(&c.cmd("STORE 1:* +FLAGS (\\Seen)").await).contains("NO"));
     assert!(last_line(&c.cmd("SEARCH CHARSET KOI8-R ALL").await).contains("BADCHARSET"));
 }
+
+#[tokio::test]
+async fn quotas() {
+    let e = env();
+    let acc = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    let mut c = logged_in(&e).await;
+    // Without a quota there is no quota root.
+    let r = c.cmd("GETQUOTAROOT INBOX").await;
+    assert!(
+        r.contains("* QUOTAROOT INBOX\r\n") && !r.contains("* QUOTA "),
+        "{r}"
+    );
+    assert!(last_line(&c.cmd("GETQUOTA \"\"").await).contains("NO [NONEXISTENT]"));
+
+    e.store.set_quota(acc.id, 4096).unwrap();
+    deliver(&e.store, "Subject: one\r\n\r\nhello\r\n");
+    let r = c.cmd("GETQUOTAROOT INBOX").await;
+    assert!(
+        r.contains("* QUOTAROOT INBOX \"\"\r\n") && r.contains("* QUOTA \"\" (STORAGE 1 4)"),
+        "{r}"
+    );
+    assert!(c.cmd("CAPABILITY").await.contains("QUOTA=RES-STORAGE"));
+    assert!(last_line(&c.cmd("SETQUOTA \"\" (STORAGE 9)").await).contains("NO"));
+
+    // APPEND and COPY stop at the quota; MOVE still works.
+    let big = "x".repeat(5000);
+    c.send(&format!("a1 APPEND INBOX {{{}+}}\r\n{big}\r\n", big.len()))
+        .await;
+    let r = c.until("a1").await;
+    assert!(last_line(&r).contains("NO [OVERQUOTA]"), "{r}");
+    let inbox = e.store.mailbox(acc.id, "INBOX").unwrap().unwrap();
+    let blob = e.store.put_blob(b"x").unwrap();
+    e.store.append(inbox.id, &blob, 3000, 0, &[]).unwrap();
+    c.cmd("SELECT INBOX").await;
+    let r = c.cmd("COPY 1:* Archive").await;
+    assert!(last_line(&r).contains("NO [OVERQUOTA]"), "{r}");
+    let r = c.cmd("MOVE 1 Archive").await;
+    assert!(last_line(&r).contains("OK"), "{r}");
+}

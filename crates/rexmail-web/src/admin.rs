@@ -268,6 +268,12 @@ pub async fn add_account(
             true,
         ),
     };
+    let domain = rexmail_store::domain_of(body.address.trim()).to_lowercase();
+    if !ctx.store.domain_has_room_for_account(&domain)? {
+        return Err(ApiError::bad_request(format!(
+            "{domain} already has as many accounts as its limit allows"
+        )));
+    }
     let acc = ctx
         .store
         .create_account(body.address.trim(), &hash(&password).await?)?;
@@ -277,8 +283,12 @@ pub async fn add_account(
     if body.admin {
         ctx.store.set_role(acc.id, Role::Admin)?;
     }
-    if body.quota_bytes > 0 {
-        ctx.store.set_quota(acc.id, body.quota_bytes)?;
+    let quota = match body.quota_bytes {
+        0 => ctx.store.domain_limits(&domain)?.default_quota_bytes,
+        q => q,
+    };
+    if quota > 0 {
+        ctx.store.set_quota(acc.id, quota)?;
     }
     user.audit(
         &ctx,

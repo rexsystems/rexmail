@@ -543,7 +543,17 @@ fn store_new(
     mailbox: i64,
     flags: &[String],
     received: i64,
-) -> MethodResult<Value> {
+) -> MethodResult<Result<Value, Value>> {
+    if call
+        .st()
+        .quota_check(call.account(), raw.len() as u64)?
+        .is_some()
+    {
+        return Ok(Err(set_error(
+            "overQuota",
+            "the mailbox is full; delete some messages first",
+        )));
+    }
     let blob = call.st().put_blob(raw)?;
     let uid = call
         .st()
@@ -555,12 +565,12 @@ fn store_new(
         .find(|m| m.uid == uid)
         .map(|m| m.id)
         .ok_or_else(|| MethodError::server("the new message disappeared"))?;
-    Ok(json!({
+    Ok(Ok(json!({
         "id": email_id(id),
         "blobId": blob,
         "threadId": thread_id(id),
         "size": raw.len(),
-    }))
+    })))
 }
 
 /// Where a new message goes: its folder, flags and received time.
@@ -611,7 +621,7 @@ fn create(call: &Call<'_>, obj: &Map<String, Value>) -> MethodResult<Result<Valu
         Ok(r) => r,
         Err(e) => return Ok(Err(e)),
     };
-    Ok(Ok(store_new(call, &raw, mb, &flags, received)?))
+    store_new(call, &raw, mb, &flags, received)
 }
 
 pub(crate) fn import(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResult {
@@ -665,7 +675,13 @@ pub(crate) fn import(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodRe
             );
             continue;
         }
-        let v = store_new(call, &raw, mb, &flags, received)?;
+        let v = match store_new(call, &raw, mb, &flags, received)? {
+            Ok(v) => v,
+            Err(err) => {
+                not_created.insert(cid.clone(), err);
+                continue;
+            }
+        };
         if let Some(id) = v.get("id").and_then(Value::as_str) {
             call.created.insert(cid.clone(), id.to_owned());
         }

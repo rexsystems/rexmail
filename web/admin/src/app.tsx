@@ -23,6 +23,7 @@ import { LoginPage } from "@/pages/login";
 import { MailPage } from "@/pages/mail";
 import { OverviewPage } from "@/pages/overview";
 import { RelaysPage } from "@/pages/relays";
+import { LimitsPage } from "@/pages/limits";
 import { TlsPage } from "@/pages/tls";
 import { SecurityPage } from "@/pages/security";
 import { QuarantinePage, SpamAdminPage, SpamPage } from "@/pages/spam";
@@ -89,6 +90,7 @@ export function App() {
             <Route path="aliases" element={<AliasesPage />} />
             <Route path="relays" element={<RelaysPage />} />
             <Route path="tls" element={<TlsPage />} />
+            <Route path="limits" element={<LimitsPage />} />
             <Route path="spam/server" element={<SpamAdminPage />} />
             <Route path="audit" element={<AuditPage />} />
           </>
