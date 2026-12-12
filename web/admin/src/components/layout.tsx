@@ -23,6 +23,7 @@ import {
   MenuIcon,
   PencilLineIcon,
   PlusIcon,
+  ScrollTextIcon,
   SendIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
@@ -77,6 +78,7 @@ const adminLinks = [
   { to: "/tls", label: "TLS between servers", icon: LockIcon },
   { to: "/spam/server", label: "Spam and quarantine", icon: ShieldBanIcon },
   { to: "/backups", label: "Backups", icon: DatabaseBackupIcon },
+  { to: "/logs", label: "Logs", icon: ScrollTextIcon },
   { to: "/audit", label: "Activity", icon: ActivityIcon },
 ];
 
