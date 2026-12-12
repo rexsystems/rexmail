@@ -51,6 +51,7 @@ fn queue_ctx(store: Store, addr: SocketAddr) -> Arc<QueueContext> {
         timeout: Duration::from_secs(5),
         concurrency: 4,
         wake: Default::default(),
+        relay_tls: None,
     })
 }
 
@@ -130,4 +131,107 @@ async fn unreachable_server_is_retried_later() {
         "retry is scheduled later"
     );
     let _ = id;
+}
+
+/// A relay host that only takes mail from a logged-in user over TLS.
+async fn relay_server(store: Store) -> (SocketAddr, tokio_rustls::TlsConnector) {
+    let (tls, cert) = rexmail_tls::self_signed("localhost").unwrap();
+    let ctx = Arc::new(SmtpContext {
+        auth: Arc::new(Authenticator::new(
+            store.clone(),
+            5,
+            Duration::from_secs(60),
+        )),
+        store: store.clone(),
+        hostname: "localhost".into(),
+        tls: Some(tls),
+        max_message_size: 1_000_000,
+        max_recipients: 10,
+        timeout: Duration::from_secs(10),
+        max_connections: 10,
+        delivery: Arc::new(rexmail_delivery::Delivery::new(store.clone(), "localhost")),
+    });
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(rexmail_smtp::serve(l, Mode::Submission, ctx));
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    (addr, tokio_rustls::TlsConnector::from(Arc::new(cfg)))
+}
+
+#[tokio::test]
+async fn sends_through_a_relay_host() {
+    let (_d1, local) = store_with("local.example", "a@local.example");
+    // The relay knows the sender's account and the recipient.
+    let (_d2, relay) = store_with("local.example", "a@local.example");
+    relay.add_domain("remote.example").unwrap();
+    relay
+        .create_account(
+            "b@remote.example",
+            &hash_password("another long password").unwrap(),
+        )
+        .unwrap();
+    let (addr, tls) = relay_server(relay.clone()).await;
+
+    // Nothing answers at the recipient's MX, so delivery only works
+    // through the relay.
+    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead.local_addr().unwrap();
+    drop(dead);
+    let mut ctx = QueueContext {
+        relay_tls: Some(tls),
+        ..Arc::try_unwrap(queue_ctx(local.clone(), dead_addr))
+            .ok()
+            .unwrap()
+    };
+
+    // A wrong login keeps the mail queued.
+    let id = local
+        .add_relay_host(
+            "localhost",
+            addr.port(),
+            "a@local.example",
+            "wrong password",
+        )
+        .unwrap()
+        .id;
+    local.set_domain_relay("local.example", Some(id)).unwrap();
+    let blob = local.put_blob(MSG).unwrap();
+    local
+        .enqueue("a@local.example", "b@remote.example", &blob)
+        .unwrap();
+    let item = local.due(10).unwrap().remove(0);
+    match rexmail_queue::process(&ctx, item.clone()).await {
+        Outcome::Temporary(m) => assert!(m.contains("refused the login"), "{m}"),
+        o => panic!("{o:?}"),
+    }
+
+    local.delete_relay_host(id).unwrap();
+    let id = local
+        .add_relay_host(
+            "localhost",
+            addr.port(),
+            "a@local.example",
+            "correct horse battery",
+        )
+        .unwrap()
+        .id;
+    local.set_domain_relay("local.example", Some(id)).unwrap();
+    ctx.timeout = Duration::from_secs(5);
+    match rexmail_queue::process(&ctx, item).await {
+        Outcome::Delivered(_) => {}
+        o => panic!("{o:?}"),
+    }
+    let b = relay
+        .account_by_address("b@remote.example")
+        .unwrap()
+        .unwrap();
+    let inbox = relay.mailbox(b.id, "INBOX").unwrap().unwrap();
+    assert_eq!(relay.messages(inbox.id).unwrap().len(), 1);
 }

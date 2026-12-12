@@ -8,12 +8,14 @@ import { setUnauthorizedHandler } from "@/lib/api";
 import { useMe } from "@/lib/session";
 import { AccountsPage } from "@/pages/accounts";
 import { AliasesPage } from "@/pages/aliases";
+import { ApiKeysPage } from "@/pages/api-keys";
 import { AuditPage } from "@/pages/audit";
 import { DomainDnsPage } from "@/pages/domain-dns";
 import { DomainsPage } from "@/pages/domains";
 import { LoginPage } from "@/pages/login";
 import { MailPage } from "@/pages/mail";
 import { OverviewPage } from "@/pages/overview";
+import { RelaysPage } from "@/pages/relays";
 import { SecurityPage } from "@/pages/security";
 
 export function App() {
@@ -68,6 +70,7 @@ export function App() {
             <Route path="domains/:name" element={<DomainDnsPage />} />
             <Route path="accounts" element={<AccountsPage />} />
             <Route path="aliases" element={<AliasesPage />} />
+            <Route path="relays" element={<RelaysPage />} />
             <Route path="audit" element={<AuditPage />} />
           </>
         )}
@@ -75,6 +78,7 @@ export function App() {
         <Route path="mail/:folder" element={<MailPage />} />
         <Route path="mail/:folder/:uid" element={<MailPage />} />
         <Route path="security" element={<SecurityPage />} />
+        <Route path="api-keys" element={<ApiKeysPage />} />
         <Route path="*" element={<Navigate to={admin ? "/" : "/mail"} replace />} />
       </Route>
     </Routes>

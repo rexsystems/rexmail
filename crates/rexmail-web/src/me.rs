@@ -395,6 +395,119 @@ pub async fn delete_app_password(
     Ok(Json(json!({ "status": "ok" })))
 }
 
+// ---------------------------------------------------------------- API keys
+
+fn api_key_json(k: &rexmail_store::ApiKey) -> Value {
+    json!({
+        "id": k.id,
+        "name": k.name,
+        "prefix": k.prefix,
+        "scopes": k.scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+        "allowed_ips": k.allowed_ips,
+        "created_at": k.created_at,
+        "expires_at": k.expires_at,
+        "last_used": k.last_used,
+        "last_ip": k.last_ip,
+    })
+}
+
+pub async fn api_keys(State(ctx): State<Arc<WebContext>>, user: User) -> ApiResult<Json<Value>> {
+    let list: Vec<Value> = ctx
+        .store
+        .api_keys(user.info.id)?
+        .iter()
+        .map(api_key_json)
+        .collect();
+    Ok(Json(json!({ "api_keys": list, "admin": user.is_admin() })))
+}
+
+#[derive(Deserialize)]
+pub struct NewApiKey {
+    name: String,
+    scopes: Vec<String>,
+    #[serde(default)]
+    allowed_ips: Vec<String>,
+    /// Days until it stops working; none or 0 for never.
+    #[serde(default)]
+    days: u32,
+}
+
+/// Makes an API key and shows it once.
+pub async fn add_api_key(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(body): Json<NewApiKey>,
+) -> ApiResult<Json<Value>> {
+    let name = body.name.trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        return Err(ApiError::bad_request(
+            "give it a name of up to 80 characters, like the script or service",
+        ));
+    }
+    let mut scopes = Vec::new();
+    for s in &body.scopes {
+        let s = rexmail_store::Scope::parse(s)
+            .ok_or_else(|| ApiError::bad_request(format!("unknown scope {s}")))?;
+        if s.is_admin() && !user.is_admin() {
+            return Err(ApiError::forbidden());
+        }
+        if !scopes.contains(&s) {
+            scopes.push(s);
+        }
+    }
+    if scopes.is_empty() {
+        return Err(ApiError::bad_request("pick what the key may do"));
+    }
+    if body.days > 3650 {
+        return Err(ApiError::bad_request("a key can last 10 years at most"));
+    }
+    if ctx.store.api_keys(user.info.id)?.len() >= 50 {
+        return Err(ApiError::bad_request(
+            "you have 50 API keys; remove some you no longer use",
+        ));
+    }
+    let expires_at = if body.days == 0 {
+        0
+    } else {
+        rexmail_store::now() + i64::from(body.days) * 86_400
+    };
+    let secret = format!("rxk_{}", crate::random_token());
+    let k = ctx.store.add_api_key(
+        user.info.id,
+        name,
+        &secret,
+        &scopes,
+        &body.allowed_ips,
+        expires_at,
+    )?;
+    let scope_list: Vec<&str> = scopes.iter().map(|s| s.as_str()).collect();
+    user.audit(
+        &ctx,
+        "API key added",
+        &format!("{name}: {}", scope_list.join(", ")),
+    );
+    let mut out = api_key_json(&k);
+    out["key"] = json!(secret);
+    Ok(Json(out))
+}
+
+pub async fn delete_api_key(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let name = ctx
+        .store
+        .api_keys(user.info.id)?
+        .into_iter()
+        .find(|k| k.id == id)
+        .map(|k| k.name)
+        .ok_or_else(|| ApiError::not_found("API key"))?;
+    ctx.store.delete_api_key(user.info.id, id)?;
+    user.audit(&ctx, "API key removed", &name);
+    Ok(Json(json!({ "status": "ok" })))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

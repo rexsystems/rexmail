@@ -10,7 +10,7 @@
 use crate::{
     WebContext,
     error::{ApiError, ApiResult},
-    session::User,
+    session::{KeySender, User},
 };
 use axum::{
     Json,
@@ -1227,6 +1227,112 @@ impl From<SubmitError> for ApiError {
             other => ApiError::bad_request(other.to_string()),
         }
     }
+}
+
+// ------------------------------------------------------- HTTP send API
+
+/// A message for `POST /api/v1/send`: either its parts, which the server
+/// puts together like the webmail does, or a finished message in `raw`
+/// with the recipients in `to`, `cc` and `bcc`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiSend {
+    from: Option<String>,
+    #[serde(default)]
+    to: Vec<String>,
+    #[serde(default)]
+    cc: Vec<String>,
+    #[serde(default)]
+    bcc: Vec<String>,
+    #[serde(default)]
+    subject: String,
+    #[serde(default)]
+    text: String,
+    html: Option<String>,
+    #[serde(default)]
+    attachments: Vec<Upload>,
+    /// A whole message, in base64.
+    raw: Option<String>,
+    /// Keeps a copy in the sender's Sent folder.
+    #[serde(default)]
+    keep_sent: bool,
+}
+
+/// Sends mail for scripts and services, with an API key that has the
+/// send scope. The key's owner is the sender, as if they sent it from
+/// the webmail.
+pub async fn api_send(
+    State(ctx): State<Arc<WebContext>>,
+    KeySender(user): KeySender,
+    Json(b): Json<ApiSend>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let account = user.info.id;
+    let (raw, rcpts) = match &b.raw {
+        Some(raw) => {
+            if b.from.is_some()
+                || !b.subject.is_empty()
+                || !b.text.is_empty()
+                || b.html.is_some()
+                || !b.attachments.is_empty()
+            {
+                return Err(ApiError::bad_request(
+                    "send either a raw message or its parts, not both",
+                ));
+            }
+            let data = base64::engine::general_purpose::STANDARD
+                .decode(raw.trim())
+                .map_err(|_| ApiError::bad_request("raw must be base64"))?;
+            let mut rcpts: Vec<String> = Vec::new();
+            for (_, a) in parse_list(&b.to)?
+                .into_iter()
+                .chain(parse_list(&b.cc)?)
+                .chain(parse_list(&b.bcc)?)
+            {
+                if !rcpts.contains(&a) {
+                    rcpts.push(a);
+                }
+            }
+            (crate::jmap::submission::strip_bcc(&data), rcpts)
+        }
+        None => {
+            let c = Compose {
+                from: b.from.clone(),
+                to: b.to.clone(),
+                cc: b.cc.clone(),
+                bcc: b.bcc.clone(),
+                subject: b.subject.clone(),
+                text: b.text.clone(),
+                html: b.html.clone(),
+                attachments: b.attachments,
+                in_reply_to: None,
+                draft_uid: None,
+                forward_from: None,
+            };
+            let built = build(&ctx, &user, &c, None)?;
+            (built.raw, built.rcpts)
+        }
+    };
+    if rcpts.is_empty() {
+        return Err(ApiError::bad_request("add at least one recipient"));
+    }
+    let n = rcpts.len();
+    let res = ctx
+        .delivery
+        .submit(account, rcpts, raw, "HTTPSA", b.keep_sent)
+        .await?;
+    user.audit(
+        &ctx,
+        "mail.send",
+        &format!("{n} recipient(s), {} queued", res.queued),
+    );
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "message_id": res.message_id,
+            "local": res.local,
+            "queued": res.queued,
+        })),
+    ))
 }
 
 #[cfg(test)]

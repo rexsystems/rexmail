@@ -446,6 +446,7 @@ async fn serve(config: Config) -> Result<()> {
         timeout: Duration::from_secs(60),
         concurrency: 32,
         wake: queue_wake,
+        relay_tls: None,
     });
     tokio::spawn(rexmail_queue::run(queue));
     tokio::spawn(maintenance(store.clone()));

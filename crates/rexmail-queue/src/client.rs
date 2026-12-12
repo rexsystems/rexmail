@@ -1,6 +1,7 @@
 //! A small SMTP client for delivering to other servers.
 
 use crate::{QueueContext, Target};
+use rexmail_store::RelayHost;
 use rustls::{
     DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -145,6 +146,147 @@ async fn deliver_inner(
         }
     }
     transaction(&mut io, &ehlo.text, sender, recipient, data, t).await
+}
+
+/// Sends one message through a relay host: always over TLS with a
+/// checked certificate (implicit TLS on port 465, STARTTLS otherwise),
+/// logging in when the relay has a login.
+pub async fn relay(
+    ctx: &QueueContext,
+    relay: &RelayHost,
+    sender: &str,
+    recipient: &str,
+    data: &[u8],
+) -> Outcome {
+    match relay_inner(ctx, relay, sender, recipient, data).await {
+        Ok(o) => o,
+        Err(e) => Outcome::Temporary(format!("relay {}:{}: {e}", relay.host, relay.port)),
+    }
+}
+
+async fn relay_inner(
+    ctx: &QueueContext,
+    relay: &RelayHost,
+    sender: &str,
+    recipient: &str,
+    data: &[u8],
+) -> io::Result<Outcome> {
+    let t = ctx.timeout;
+    let addrs: Vec<std::net::SocketAddr> = timeout(
+        t,
+        tokio::net::lookup_host((relay.host.as_str(), relay.port)),
+    )
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS timeout"))??
+    .collect();
+    let mut tcp = None;
+    let mut last_err = io::Error::new(io::ErrorKind::NotFound, "the host has no address");
+    for a in addrs.into_iter().take(4) {
+        match timeout(t, TcpStream::connect(a)).await {
+            Ok(Ok(s)) => {
+                tcp = Some(s);
+                break;
+            }
+            Ok(Err(e)) => last_err = e,
+            Err(_) => last_err = io::Error::new(io::ErrorKind::TimedOut, "connect timeout"),
+        }
+    }
+    let Some(tcp) = tcp else { return Err(last_err) };
+    let _ = tcp.set_nodelay(true);
+    let name = ServerName::try_from(relay.host.clone())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let tls = ctx.relay_tls.clone().unwrap_or_else(verified_connector);
+    if relay.port == 465 {
+        let s = timeout(t, tls.connect(name, tcp))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TLS timeout"))??;
+        let mut io = BufReader::new(s);
+        let greeting = read_reply(&mut io, t).await?;
+        if greeting.code != 220 {
+            return Ok(greeting.outcome("relay greeting"));
+        }
+        return relay_session(&mut io, ctx, relay, sender, recipient, data).await;
+    }
+    let mut io = BufReader::new(tcp);
+    let greeting = read_reply(&mut io, t).await?;
+    if greeting.code != 220 {
+        return Ok(greeting.outcome("relay greeting"));
+    }
+    let ehlo = cmd(&mut io, &format!("EHLO {}", ctx.hostname), t).await?;
+    if ehlo.code != 250 {
+        return Ok(ehlo.outcome("relay EHLO"));
+    }
+    if !has_ext(&ehlo.text, "STARTTLS") {
+        return Ok(Outcome::Temporary(
+            "the relay host doesn't offer STARTTLS, and mail to a relay always goes encrypted"
+                .into(),
+        ));
+    }
+    let r = cmd(&mut io, "STARTTLS", t).await?;
+    if r.code != 220 {
+        return Ok(r.outcome("relay STARTTLS"));
+    }
+    if !io.buffer().is_empty() {
+        return Ok(Outcome::Temporary(
+            "the relay host sent data after STARTTLS".into(),
+        ));
+    }
+    let s = timeout(t, tls.connect(name, io.into_inner()))
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TLS timeout"))??;
+    let mut io = BufReader::new(s);
+    relay_session(&mut io, ctx, relay, sender, recipient, data).await
+}
+
+/// EHLO, login and the transaction, once the connection is encrypted.
+async fn relay_session<S: AsyncRead + AsyncWrite + Unpin>(
+    io: &mut BufReader<S>,
+    ctx: &QueueContext,
+    relay: &RelayHost,
+    sender: &str,
+    recipient: &str,
+    data: &[u8],
+) -> io::Result<Outcome> {
+    use base64::Engine as _;
+    let t = ctx.timeout;
+    let ehlo = cmd(io, &format!("EHLO {}", ctx.hostname), t).await?;
+    if ehlo.code != 250 {
+        return Ok(ehlo.outcome("relay EHLO"));
+    }
+    if !relay.username.is_empty() {
+        let token = base64::engine::general_purpose::STANDARD
+            .encode(format!("\0{}\0{}", relay.username, relay.password));
+        let r = cmd(io, &format!("AUTH PLAIN {token}"), t).await?;
+        if r.code != 235 {
+            // Kept for retries: a wrong login is fixed in the settings, and
+            // the mail should go once it is.
+            return Ok(Outcome::Temporary(format!(
+                "the relay host refused the login: {} {}",
+                r.code, r.text
+            )));
+        }
+    }
+    transaction(io, &ehlo.text, sender, recipient, data, t).await
+}
+
+/// TLS that checks certificates against the public roots.
+fn verified_connector() -> tokio_rustls::TlsConnector {
+    static CONNECTOR: std::sync::OnceLock<tokio_rustls::TlsConnector> = std::sync::OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add_parsable_certificates(
+                webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned(),
+            );
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            let cfg = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("default TLS versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            tokio_rustls::TlsConnector::from(Arc::new(cfg))
+        })
+        .clone()
 }
 
 fn has_ext(ehlo_text: &str, ext: &str) -> bool {

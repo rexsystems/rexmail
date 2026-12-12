@@ -39,6 +39,11 @@ reach. Status: ✅ done, 🚧 planned.
 | Cross-site use of a browser's saved JMAP login | The API takes only `application/json`, which a form on another site can't send ✅; downloads are attachments with a sandbox CSP, as in webmail ✅ |
 | Hidden recipients leaking through JMAP sending | The Bcc header is removed before a message leaves; the From header must be an address of the identity's account ✅ |
 | Old logins kept by JMAP's login cache | Logins are remembered for 60 seconds at most, by a hash of address and password, and forgotten at once on a password change, a new second factor or an app password removed ✅ |
+| Stolen or guessed API key | 256-bit random keys stored as SHA-256; scopes per key; optional allowed networks and lifetime; a wrong key and an expired key look the same ✅ |
+| API key used to take over an account | Keys never open the user's own pages (password, second step, keys); admin scopes need an admin owner at each use, and are removed when the owner stops being one ✅ |
+| Cross-site requests with an API key | A page can't add an `Authorization` header across sites without the server's CORS consent, which it never gives ✅ |
+| Spoofed sender through the send API | Only the key owner's own addresses and aliases, checked on the From header as for the webmail ✅ |
+| Relay login sniffed or relay impersonated | STARTTLS required (or TLS on 465) with the public roots checked before AUTH ✅; relay passwords are stored as given, because the server must present them 🚧 |
 | Disk filled through uploads | 25 MB per upload, 200 MB waiting per account, unused uploads removed after a day ✅ |
 | Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
 | Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |

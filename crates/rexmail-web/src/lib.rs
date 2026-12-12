@@ -36,7 +36,7 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 use rexmail_store::Store;
 use std::{
@@ -193,6 +193,12 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             get(me::app_passwords).post(me::add_app_password),
         )
         .route("/me/app-passwords/{id}", delete(me::delete_app_password))
+        .route("/me/api-keys", get(me::api_keys).post(me::add_api_key))
+        .route("/me/api-keys/{id}", delete(me::delete_api_key))
+        .route("/relays", get(admin::relays).post(admin::add_relay))
+        .route("/relays/default", put(admin::set_default_relay))
+        .route("/relays/{id}", delete(admin::delete_relay))
+        .route("/domains/{name}/relay", put(admin::set_domain_relay))
         .route("/overview", get(admin::overview))
         .route("/domains", get(admin::domains).post(admin::add_domain))
         .route("/domains/{name}", delete(admin::delete_domain))
@@ -231,6 +237,10 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             post(mail::send).layer(DefaultBodyLimit::max(COMPOSE_LIMIT)),
         )
         .route(
+            "/v1/send",
+            post(mail::api_send).layer(DefaultBodyLimit::max(COMPOSE_LIMIT)),
+        )
+        .route(
             "/mail/drafts",
             post(mail::save_draft).layer(DefaultBodyLimit::max(COMPOSE_LIMIT)),
         )
@@ -252,7 +262,11 @@ const COMPOSE_LIMIT: usize = 36 * 1024 * 1024;
 /// cached.
 async fn api_guard(req: Request, next: Next) -> Response {
     let writes = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    if writes {
+    // A request with an API key comes from a script, not a browser: a
+    // page can't add that header to a cross-site request without the
+    // server's say-so, which it never gives.
+    let with_key = session::bearer(req.headers()).is_some();
+    if writes && !with_key {
         let has_header = req.headers().contains_key("x-rexmail");
         let origin_ok = match (req.headers().get(header::ORIGIN), request_host(&req)) {
             (None, _) => true,

@@ -18,6 +18,8 @@ import {
   ShieldCheckIcon,
   Trash2Icon,
   UsersIcon,
+  WaypointsIcon,
+  KeyRoundIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
@@ -48,6 +50,7 @@ const adminLinks = [
   { to: "/domains", label: "Domains", icon: GlobeIcon },
   { to: "/accounts", label: "Accounts", icon: UsersIcon },
   { to: "/aliases", label: "Aliases", icon: AtSignIcon },
+  { to: "/relays", label: "Relay hosts", icon: WaypointsIcon },
   { to: "/audit", label: "Activity", icon: ActivityIcon },
 ];
 
@@ -262,6 +265,19 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
         >
           <ShieldCheckIcon className="size-4 opacity-70" />
           Sign-in and security
+        </NavLink>
+        <NavLink
+          to="/api-keys"
+          onClick={onNavigate}
+          className={({ isActive }) =>
+            cn(
+              "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground",
+              isActive && "bg-sidebar-accent font-medium text-sidebar-foreground",
+            )
+          }
+        >
+          <KeyRoundIcon className="size-4 opacity-70" />
+          API keys
         </NavLink>
       </nav>
       <div className="flex items-center gap-3 border-t border-sidebar-border px-4 py-3">

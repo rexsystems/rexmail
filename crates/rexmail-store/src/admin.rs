@@ -50,6 +50,8 @@ const MIGRATIONS: &[&str] = &[
     crate::apppass::MIGRATION,
     // 4: JMAP uploads.
     crate::jmap::MIGRATION,
+    // 5: API keys, relay hosts and settings.
+    crate::apikeys::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

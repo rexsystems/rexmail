@@ -37,7 +37,10 @@ options. rexmail aims for:
 | App passwords | ✅ One per mail app, limited to IMAP, SMTP, JMAP or calendars; required for mail apps once two-step sign-in is on |
 | Webmail | ✅ In the same panel: folders, search, read with safe HTML and blocked tracking pictures, attachments, write, reply, reply all, forward with attachments, drafts, move, archive, junk, delete, flags, keyboard shortcuts, phone layout |
 | JMAP (RFC 8620, 8621) | ✅ Session, folders, query and get with back references, search with snippets, flags, moves, drafts, upload and download, import, sending with identities, `/changes` for every write (IMAP, SMTP, webmail or JMAP), push over EventSource; works with app passwords |
-| HTTP send API | next |
+| API keys | ✅ Per user, each with its own scopes (send, read admin data, change admin data), allowed networks and lifetime; stored only as a hash |
+| HTTP send API | ✅ `POST /api/v1/send` with a key: the message's parts or a raw message, from the key owner's own addresses, Bcc removed |
+| Relay hosts | ✅ Per domain or for the whole server, always over TLS with a checked certificate, with or without a login |
+| Spam filter | next |
 
 ## Quick start
 

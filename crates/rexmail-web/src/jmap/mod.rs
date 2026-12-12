@@ -18,7 +18,7 @@ mod blob;
 mod email;
 mod email_set;
 mod mailbox;
-mod submission;
+pub(crate) mod submission;
 
 use crate::{WebContext, session::ClientIp};
 use axum::{

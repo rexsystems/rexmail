@@ -3,9 +3,9 @@
 use crate::{WebContext, error::ApiError, random_token};
 use axum::{
     extract::{FromRequestParts, State},
-    http::{HeaderMap, HeaderValue, header, request::Parts},
+    http::{HeaderMap, HeaderValue, Method, header, request::Parts},
 };
-use rexmail_store::{AccountInfo, Role};
+use rexmail_store::{AccountInfo, Role, Scope};
 use sha2::{Digest, Sha256};
 use std::{net::IpAddr, sync::Arc};
 
@@ -92,6 +92,9 @@ pub struct User {
     pub ip: IpAddr,
     /// When the session ends at the latest.
     pub session_expires: i64,
+    /// The API key's name, when the request came with one and not with a
+    /// session.
+    pub via_key: Option<String>,
 }
 
 impl User {
@@ -101,9 +104,13 @@ impl User {
 
     /// Writes one line to the audit log in this user's name.
     pub fn audit(&self, ctx: &WebContext, action: &str, detail: &str) {
+        let detail = match &self.via_key {
+            Some(k) => format!("{detail} (API key {k})"),
+            None => detail.to_owned(),
+        };
         if let Err(e) = ctx
             .store
-            .audit(&self.info.address, action, detail, &self.ip.to_string())
+            .audit(&self.info.address, action, &detail, &self.ip.to_string())
         {
             tracing::warn!("cannot write the audit log: {e}");
         }
@@ -134,7 +141,88 @@ impl FromRequestParts<Arc<WebContext>> for User {
             info,
             ip,
             session_expires: session.expires_at,
+            via_key: None,
         })
+    }
+}
+
+/// The secret of an `Authorization: Bearer` header, if the request has one.
+pub fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let v = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, secret) = v.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| secret.trim())
+        .filter(|s| !s.is_empty())
+}
+
+/// Checks an API key for one scope and returns its owner. A wrong or
+/// expired key is the same 401 as no key, so a guess learns nothing.
+pub async fn key_user(
+    parts: &mut Parts,
+    state: &Arc<WebContext>,
+    secret: &str,
+    scope: Scope,
+) -> Result<User, ApiError> {
+    let ClientIp(ip) = ClientIp::from_request_parts(parts, state).await?;
+    let ctx = state.clone();
+    let secret = secret.to_owned();
+    let found = ctx
+        .store
+        .run(move |s| {
+            let Some(key) = s.find_api_key(&secret)? else {
+                return Ok(None);
+            };
+            let info = s.account_info(key.account_id)?;
+            Ok::<_, rexmail_store::StoreError>(Some((key, info)))
+        })
+        .await?;
+    let Some((key, Some(info))) = found else {
+        return Err(ApiError::unauthorized());
+    };
+    if key.expired(rexmail_store::now()) || info.disabled {
+        return Err(ApiError::unauthorized());
+    }
+    if !key.allows_ip(ip) {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "this API key can't be used from this address",
+        ));
+    }
+    if !key.allows(scope) || (scope.is_admin() && info.role != Role::Admin) {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            format!("this API key doesn't have the {} scope", scope.as_str()),
+        ));
+    }
+    let (id, ip_s) = (key.id, ip.to_string());
+    let store = state.store.clone();
+    // Only the time and address of use; a failure here never blocks the call.
+    let _ = store.run(move |s| s.mark_api_key_used(id, &ip_s)).await;
+    Ok(User {
+        info,
+        ip,
+        session_expires: i64::MAX,
+        via_key: Some(key.name),
+    })
+}
+
+/// The owner of an API key with the send scope, any role.
+pub struct KeySender(pub User);
+
+impl FromRequestParts<Arc<WebContext>> for KeySender {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<WebContext>,
+    ) -> Result<Self, Self::Rejection> {
+        let secret = bearer(&parts.headers)
+            .ok_or_else(ApiError::unauthorized)?
+            .to_owned();
+        Ok(KeySender(
+            key_user(parts, state, &secret, Scope::Send).await?,
+        ))
     }
 }
 
@@ -148,6 +236,16 @@ impl FromRequestParts<Arc<WebContext>> for Admin {
         parts: &mut Parts,
         state: &Arc<WebContext>,
     ) -> Result<Self, Self::Rejection> {
+        // Scripts use the admin API with a key: reading needs the read
+        // scope, anything else the write scope.
+        if let Some(secret) = bearer(&parts.headers).map(str::to_owned) {
+            let scope = if matches!(parts.method, Method::GET | Method::HEAD) {
+                Scope::Read
+            } else {
+                Scope::Write
+            };
+            return Ok(Admin(key_user(parts, state, &secret, scope).await?));
+        }
         let user = User::from_request_parts(parts, state).await?;
         if !user.is_admin() {
             return Err(ApiError::forbidden());

@@ -2973,6 +2973,7 @@ dependencies = [
 name = "rexmail-queue"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "hickory-resolver",
  "rexmail-auth",
  "rexmail-delivery",
@@ -2986,6 +2987,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "webpki-root-certs",
 ]
 
 [[package]]

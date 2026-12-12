@@ -342,6 +342,9 @@ pub async fn update_account(
         if role != acc.role {
             not_yourself(&user, id, "change the role of")?;
             ctx.store.set_role(id, role)?;
+            if role != Role::Admin {
+                ctx.store.delete_admin_api_keys_of(id)?;
+            }
             user.audit(
                 &ctx,
                 "role changed",
@@ -508,4 +511,140 @@ pub async fn audit(
         })
         .collect();
     Ok(Json(json!(list)))
+}
+// ------------------------------------------------------------ relay hosts
+
+const DEFAULT_RELAY: &str = "default_relay_host";
+
+fn default_relay(ctx: &WebContext) -> ApiResult<Option<i64>> {
+    Ok(ctx
+        .store
+        .setting(DEFAULT_RELAY)?
+        .and_then(|v| v.parse().ok()))
+}
+
+/// The relay hosts, which domains use each and which one the whole
+/// server uses. Passwords never leave the server.
+pub async fn relays(State(ctx): State<Arc<WebContext>>, Admin(_): Admin) -> ApiResult<Json<Value>> {
+    let domains = ctx.store.domain_relays()?;
+    let list: Vec<Value> = ctx
+        .store
+        .relay_hosts()?
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "host": r.host,
+                "port": r.port,
+                "username": r.username,
+                "has_login": !r.username.is_empty(),
+                "created_at": r.created_at,
+                "domains": domains
+                    .iter()
+                    .filter(|(_, id)| *id == r.id)
+                    .map(|(d, _)| d)
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "relays": list,
+        "default": default_relay(&ctx)?,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct NewRelay {
+    host: String,
+    #[serde(default = "submission_port")]
+    port: u16,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+}
+
+fn submission_port() -> u16 {
+    587
+}
+
+pub async fn add_relay(
+    State(ctx): State<Arc<WebContext>>,
+    Admin(user): Admin,
+    Json(body): Json<NewRelay>,
+) -> ApiResult<Json<Value>> {
+    if ctx.store.relay_hosts()?.len() >= 100 {
+        return Err(ApiError::bad_request("there are 100 relay hosts already"));
+    }
+    let r =
+        ctx.store
+            .add_relay_host(&body.host, body.port, body.username.trim(), &body.password)?;
+    user.audit(&ctx, "relay host added", &format!("{}:{}", r.host, r.port));
+    Ok(Json(json!({ "id": r.id })))
+}
+
+pub async fn delete_relay(
+    State(ctx): State<Arc<WebContext>>,
+    Admin(user): Admin,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    let r = ctx
+        .store
+        .relay_hosts()?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| ApiError::not_found("relay host"))?;
+    if default_relay(&ctx)? == Some(id) {
+        ctx.store.set_setting(DEFAULT_RELAY, None)?;
+    }
+    ctx.store.delete_relay_host(id)?;
+    user.audit(
+        &ctx,
+        "relay host removed",
+        &format!("{}:{}", r.host, r.port),
+    );
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+pub struct RelayChoice {
+    /// The relay host, or none to send directly.
+    id: Option<i64>,
+}
+
+fn relay_name(ctx: &WebContext, id: Option<i64>) -> ApiResult<String> {
+    let Some(id) = id else {
+        return Ok("direct".into());
+    };
+    ctx.store
+        .relay_hosts()?
+        .into_iter()
+        .find(|r| r.id == id)
+        .map(|r| format!("{}:{}", r.host, r.port))
+        .ok_or_else(|| ApiError::not_found("relay host"))
+}
+
+/// Which relay the whole server sends through, for domains without one.
+pub async fn set_default_relay(
+    State(ctx): State<Arc<WebContext>>,
+    Admin(user): Admin,
+    Json(body): Json<RelayChoice>,
+) -> ApiResult<Json<Value>> {
+    let name = relay_name(&ctx, body.id)?;
+    let value = body.id.map(|i| i.to_string());
+    ctx.store.set_setting(DEFAULT_RELAY, value.as_deref())?;
+    user.audit(&ctx, "default relay set", &name);
+    Ok(ok())
+}
+
+pub async fn set_domain_relay(
+    State(ctx): State<Arc<WebContext>>,
+    Admin(user): Admin,
+    Path(domain): Path<String>,
+    Json(body): Json<RelayChoice>,
+) -> ApiResult<Json<Value>> {
+    let name = relay_name(&ctx, body.id)?;
+    ctx.store.set_domain_relay(&domain, body.id)?;
+    user.audit(&ctx, "domain relay set", &format!("{domain}: {name}"));
+    Ok(ok())
 }

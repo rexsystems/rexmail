@@ -6,6 +6,7 @@
 //! touching the protocol code.
 
 mod admin;
+mod apikeys;
 mod apppass;
 mod blob;
 mod jmap;
@@ -13,6 +14,7 @@ mod mail;
 pub mod time;
 
 pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSession};
+pub use apikeys::{ApiKey, RelayHost, Scope, api_key_hash, check_networks, ip_in};
 pub use apppass::{AppPassword, Protocol, app_password_hash};
 pub use blob::{BlobId, BlobStore};
 pub use jmap::{ChangeKind, Changes, Upload};

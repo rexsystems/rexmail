@@ -32,6 +32,9 @@ pub struct QueueContext {
     pub concurrency: usize,
     /// Wakes the worker early, for example right after a message is queued.
     pub wake: Arc<Notify>,
+    /// TLS for relay hosts. None checks their certificates against the
+    /// public roots, which is what real relays need.
+    pub relay_tls: Option<tokio_rustls::TlsConnector>,
 }
 
 /// Runs the delivery loop forever.
@@ -109,6 +112,19 @@ async fn attempt(ctx: &QueueContext, item: &QueuedMessage) -> Outcome {
         Ok(d) => d,
         Err(e) => return Outcome::Temporary(format!("cannot read message: {e}")),
     };
+    // A relay host set for the sender's domain (or for the whole server)
+    // takes the mail instead of the recipient's servers. Bounces, which
+    // have no sender, always go directly.
+    if !item.sender.is_empty() {
+        let sender = item.sender.clone();
+        match ctx.store.run(move |s| s.relay_for(&sender)).await {
+            Ok(Some(relay)) => {
+                return client::relay(ctx, &relay, &item.sender, &item.recipient, &data).await;
+            }
+            Ok(None) => {}
+            Err(e) => return Outcome::Temporary(format!("cannot read relay settings: {e}")),
+        }
+    }
     let targets = match ctx.resolver.resolve(domain_of(&item.recipient)).await {
         Ok(t) => t,
         Err(o) => return o,
