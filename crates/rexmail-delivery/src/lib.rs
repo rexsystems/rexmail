@@ -903,6 +903,16 @@ mod tests {
     async fn nothing_answers_or_copies_mail_until_someone_turns_it_on() {
         let (_d, dl, a, b) = setup();
         let st = &dl.store;
+        // A reply written for an alias stays off until it is turned on.
+        st.add_alias("help@example.com", "bob@example.com").unwrap();
+        st.save_auto_reply(
+            b,
+            &rexmail_store::AutoReply::new("help@example.com", "We answer within a day."),
+        )
+        .unwrap();
+        inbound(&dl, "help@example.com").unwrap();
+        assert_eq!(st.queue_len().unwrap(), 0);
+        assert_eq!(inbox_texts(st, b, "INBOX").len(), 1);
         // Unknown and tagged addresses are refused on a fresh domain.
         assert_eq!(
             inbound(&dl, "nobody@example.com").unwrap(),
@@ -916,7 +926,7 @@ mod tests {
         // Plain mail arrives once, and nothing goes out: no automatic
         // reply, no forward, no copy.
         inbound(&dl, "bob@example.com").unwrap();
-        assert_eq!(inbox_texts(st, b, "INBOX").len(), 1);
+        assert_eq!(inbox_texts(st, b, "INBOX").len(), 2);
         assert_eq!(st.queue_len().unwrap(), 0);
         assert!(inbox_texts(st, a, "INBOX").is_empty());
         // A signed-in sender's remote mail goes out once, without a footer.
@@ -933,6 +943,44 @@ mod tests {
         assert_eq!(q.len(), 1);
         let out = String::from_utf8(st.read_blob(&q[0].blob).unwrap()).unwrap();
         assert!(out.ends_with("hello\r\n"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn a_reply_for_one_address_answers_only_mail_sent_there() {
+        let (_d, dl, _a, b) = setup();
+        let st = &dl.store;
+        st.add_alias("help@example.com", "bob@example.com").unwrap();
+        let mut r = rexmail_store::AutoReply::new("help@example.com", "We answer within a day.");
+        r.subject = "Thanks for writing".into();
+        r.active = true;
+        st.save_auto_reply(b, &r).unwrap();
+
+        // Mail to Bob's own address gets nothing back.
+        inbound(&dl, "bob@example.com").unwrap();
+        assert_eq!(st.queue_len().unwrap(), 0);
+
+        // Mail to the alias is answered once, from the alias.
+        inbound(&dl, "help@example.com").unwrap();
+        let q = st.due(10).unwrap();
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].recipient, "friend@remote.example");
+        assert_eq!(
+            q[0].sender, "",
+            "automatic replies have an empty envelope sender"
+        );
+        let reply = String::from_utf8(st.read_blob(&q[0].blob).unwrap()).unwrap();
+        assert!(
+            reply.contains("From: <help@example.com>") || reply.contains("From: help@example.com"),
+            "{reply}"
+        );
+        assert!(reply.contains("Thanks for writing"), "{reply}");
+        assert!(reply.contains("We answer within a day."), "{reply}");
+        assert!(reply.contains("Auto-Submitted: auto-replied"), "{reply}");
+
+        // The same sender doesn't get it twice in a row.
+        inbound(&dl, "help@example.com").unwrap();
+        assert_eq!(st.queue_len().unwrap(), 1);
+        assert_eq!(inbox_texts(st, b, "INBOX").len(), 3);
     }
 
     #[tokio::test]

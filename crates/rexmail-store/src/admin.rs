@@ -67,6 +67,8 @@ const MIGRATIONS: &[&str] = &[
     // 12: catch-alls, tags, alias domains, temporary aliases, send-as,
     // BCC and recipient maps, domain footers.
     crate::addressing::MIGRATION,
+    // 13: automatic replies per address and saved reply texts.
+    crate::autoreply::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

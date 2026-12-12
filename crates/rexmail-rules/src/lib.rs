@@ -20,7 +20,7 @@
 //!   or load other scripts (`include`) are not offered.
 
 use mail_parser::MessageParser;
-use rexmail_store::{MAX_FORWARDS, MailRules, Store, now};
+use rexmail_store::{AutoReply, MAX_FORWARDS, MailRules, Store, now};
 use sieve::{
     Compiler, Envelope, Event, Input, Mailbox, Recipient, Runtime, Sieve, SpamStatus,
     compiler::grammar::Capability, runtime::RuntimeError,
@@ -238,7 +238,12 @@ impl Rules {
         let looped = delivered_before(m.message, m.addresses);
         let mut plan = Plan::default();
 
-        let generated = settings_script(&settings, m, looped, now());
+        let t = now();
+        let to = sent_to(m.message, m.addresses);
+        let for_address = st
+            .auto_reply_for(m.account_id, &to, t)
+            .map_err(|e| e.to_string())?;
+        let generated = settings_script(&settings, for_address.as_ref(), m, looped, t);
         let mut run_user = true;
         if let Some(text) = generated {
             let r = self.run(st, m, &text, looped)?;
@@ -314,18 +319,41 @@ impl Rules {
 }
 
 /// The Sieve for the panel's forwarding and away settings, or `None` when
-/// they do nothing right now.
-pub fn settings_script(r: &MailRules, m: &Incoming<'_>, looped: bool, t: i64) -> Option<String> {
-    let away = r.vacation
+/// they do nothing right now. `for_address` is the reply for the address
+/// the message was sent to, when one is on; it takes the place of the
+/// away reply for that message.
+pub fn settings_script(
+    r: &MailRules,
+    for_address: Option<&AutoReply>,
+    m: &Incoming<'_>,
+    looped: bool,
+    t: i64,
+) -> Option<String> {
+    let for_address = for_address.filter(|a| !m.spammy && a.answers_at(t));
+    let away = for_address.is_none()
+        && r.vacation
         && !m.spammy
         && r.vacation_start.is_none_or(|s| t >= s)
         && r.vacation_end.is_none_or(|e| t < e);
     let forward = !r.forward_to.is_empty() && !looped && !m.spammy;
-    if !away && !forward {
+    if !away && !forward && for_address.is_none() {
         return None;
     }
     let mut s = String::from("require [\"vacation\", \"copy\"];\r\n");
-    if away {
+    if let Some(a) = for_address {
+        s.push_str(&format!(
+            "vacation :days {} :handle {} :from {}",
+            a.days.clamp(1, 60),
+            quote(&format!("address-{}", a.id)),
+            quote(&a.address)
+        ));
+        if !a.subject.is_empty() {
+            s.push_str(&format!(" :subject {}", quote(&a.subject)));
+        }
+        s.push_str(&format!(" :addresses [{}] ", quote(&a.address)));
+        s.push_str(&quote(&a.body));
+        s.push_str(";\r\n");
+    } else if away {
         s.push_str(&format!("vacation :days {}", r.vacation_days.clamp(1, 60)));
         if !r.vacation_subject.is_empty() {
             s.push_str(&format!(" :subject {}", quote(&r.vacation_subject)));
@@ -352,6 +380,27 @@ pub fn settings_script(r: &MailRules, m: &Incoming<'_>, looped: bool, t: i64) ->
         }
     }
     Some(s)
+}
+
+/// Which of the account's addresses the message names in To, Cc or Bcc,
+/// in the order the headers give them.
+pub fn sent_to(message: &[u8], addresses: &[String]) -> Vec<String> {
+    let Some(parsed) = MessageParser::default().parse_headers(message) else {
+        return Vec::new();
+    };
+    let root = parsed.root();
+    let mut out: Vec<String> = Vec::new();
+    for list in [root.to(), root.cc(), root.bcc()].into_iter().flatten() {
+        for mb in list.mailboxes() {
+            let Some(a) = mb.address() else { continue };
+            if let Some(own) = addresses.iter().find(|x| x.eq_ignore_ascii_case(a))
+                && !out.contains(own)
+            {
+                out.push(own.clone());
+            }
+        }
+    }
+    out
 }
 
 /// A Sieve quoted string.

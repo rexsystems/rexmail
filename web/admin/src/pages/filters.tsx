@@ -14,6 +14,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { ago, bytes } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import {
+  AddressReplies,
+  SaveAsTemplate,
+  TemplatePicker,
+  useReplies,
+} from "@/pages/auto-replies";
 
 interface Rules {
   forward_to: string[];
@@ -57,6 +63,7 @@ function same(a: Rules, b: Rules) {
 
 function RulesForm({ data, addresses }: { data: Rules; addresses: string[] }) {
   const client = useQueryClient();
+  const replies = useReplies();
   const [form, setForm] = useState<Rules>(data);
   const [forwardText, setForwardText] = useState(data.forward_to.join(", "));
   useEffect(() => {
@@ -222,6 +229,17 @@ function RulesForm({ data, addresses }: { data: Rules; addresses: string[] }) {
             <p className="-mt-2 text-xs text-muted-foreground">
               Leave the dates empty to reply until you switch it off.
             </p>
+            <TemplatePicker
+              id="away-template"
+              templates={replies.data?.templates ?? []}
+              onPick={(t) =>
+                setForm({
+                  ...form,
+                  vacation_subject: t.subject,
+                  vacation_body: t.body,
+                })
+              }
+            />
             <div className="space-y-2">
               <Label htmlFor="away-subject">Subject</Label>
               <Input
@@ -245,6 +263,10 @@ function RulesForm({ data, addresses }: { data: Rules; addresses: string[] }) {
                 }
               />
             </div>
+            <SaveAsTemplate
+              subject={form.vacation_subject}
+              body={form.vacation_body}
+            />
           </fieldset>
         </div>
       </Section>
@@ -582,6 +604,7 @@ export function FiltersPage() {
       ) : (
         <Skeleton className="h-96 w-full" />
       )}
+      <AddressReplies />
       <Scripts />
     </div>
   );

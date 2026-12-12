@@ -9,6 +9,7 @@ mod addressing;
 mod admin;
 mod apikeys;
 mod apppass;
+mod autoreply;
 mod blob;
 mod delegation;
 mod forwarding;
@@ -27,6 +28,7 @@ pub use addressing::{
 pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSession};
 pub use apikeys::{ApiKey, RelayHost, Scope, api_key_hash, check_networks, ip_in};
 pub use apppass::{AppPassword, Protocol, app_password_hash};
+pub use autoreply::{AutoReply, MAX_AUTO_REPLIES, MAX_TEMPLATES, ReplyTemplate};
 pub use blob::{BlobId, BlobStore};
 pub use delegation::{Booking, BookingOutcome, Resource, ResourceBooking, ResourceKind};
 pub use forwarding::{ForwardingHost, HostPattern};

@@ -224,6 +224,13 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/me/api-keys", get(me::api_keys).post(me::add_api_key))
         .route("/me/api-keys/{id}", delete(me::delete_api_key))
         .route("/me/rules", get(rules::get_rules).put(rules::set_rules))
+        .route(
+            "/me/auto-replies",
+            get(rules::list_auto_replies).put(rules::save_auto_reply),
+        )
+        .route("/me/auto-replies/{id}", delete(rules::delete_auto_reply))
+        .route("/me/reply-templates", put(rules::save_template))
+        .route("/me/reply-templates/{id}", delete(rules::delete_template))
         .route("/me/sieve", get(rules::list_scripts))
         .route("/me/sieve-check", post(rules::check_script))
         .route("/me/sieve-active", put(rules::set_active))

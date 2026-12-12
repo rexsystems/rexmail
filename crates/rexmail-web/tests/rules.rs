@@ -248,3 +248,102 @@ async fn people_set_forwarding_away_reply_and_scripts() {
         404
     );
 }
+
+#[tokio::test]
+async fn replies_for_one_address_and_saved_texts() {
+    let p = start().await;
+    p.store.add_alias("help@x.org", "bob@x.org").unwrap();
+    let bob = client();
+    assert_eq!(login(&bob, &p, "bob@x.org", "bob password 12").await.0, 200);
+
+    let (s, v) = call(&bob, &p, "GET", "/api/me/auto-replies", json!(null)).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["replies"], json!([]));
+    assert_eq!(v["addresses"], json!(["bob@x.org", "help@x.org"]));
+
+    // Saved without saying "active", it stays off.
+    let (s, v) = call(
+        &bob,
+        &p,
+        "PUT",
+        "/api/me/auto-replies",
+        json!({ "address": "help@x.org", "body": "We answer within a day." }),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["reply"]["active"], json!(false));
+    let id = v["reply"]["id"].as_i64().unwrap();
+
+    // Another person's address, or one that isn't anyone's, is refused.
+    let (s, _) = call(
+        &bob,
+        &p,
+        "PUT",
+        "/api/me/auto-replies",
+        json!({ "address": "admin@x.org", "body": "x", "active": true }),
+    )
+    .await;
+    assert_eq!(s, 400);
+
+    let (s, v) = call(
+        &bob,
+        &p,
+        "PUT",
+        "/api/me/auto-replies",
+        json!({ "address": "help@x.org", "body": "We answer within a day.", "active": true, "days": 1 }),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["reply"]["id"], json!(id));
+    assert!(p.store.auto_replies(p.bob).unwrap()[0].active);
+
+    let (s, v) = call(
+        &bob,
+        &p,
+        "PUT",
+        "/api/me/reply-templates",
+        json!({ "name": "Holiday", "subject": "Away", "body": "Back on the 5th." }),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let t = v["template"]["id"].as_i64().unwrap();
+    let (_, v) = call(&bob, &p, "GET", "/api/me/auto-replies", json!(null)).await;
+    assert_eq!(v["templates"][0]["name"], json!("Holiday"));
+
+    assert_eq!(
+        call(
+            &bob,
+            &p,
+            "DELETE",
+            &format!("/api/me/reply-templates/{t}"),
+            json!(null)
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        call(
+            &bob,
+            &p,
+            "DELETE",
+            &format!("/api/me/auto-replies/{id}"),
+            json!(null)
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        call(
+            &bob,
+            &p,
+            "DELETE",
+            &format!("/api/me/auto-replies/{id}"),
+            json!(null)
+        )
+        .await
+        .0,
+        404
+    );
+}

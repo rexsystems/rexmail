@@ -1,4 +1,5 @@
-//! Forwarding, the away reply and Sieve scripts, each person their own.
+//! Forwarding, the away reply, replies for single addresses, saved reply
+//! texts and Sieve scripts, each person their own.
 
 use crate::{
     WebContext,
@@ -10,7 +11,8 @@ use axum::{
     extract::{Path, State},
 };
 use rexmail_store::{
-    MAX_FORWARDS, MAX_SCRIPT_BYTES, MAX_SCRIPTS, MailRules, SieveScript, valid_script_name,
+    AutoReply, MAX_AUTO_REPLIES, MAX_FORWARDS, MAX_SCRIPT_BYTES, MAX_SCRIPTS, MAX_TEMPLATES,
+    MailRules, ReplyTemplate, SieveScript, valid_script_name,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -234,4 +236,139 @@ pub async fn delete_script(
     ctx.store.delete_sieve_script(user.info.id, &name)?;
     user.audit(&ctx, "Sieve script deleted", &name);
     Ok(Json(json!({ "status": "ok" })))
+}
+
+fn auto_reply_json(r: &AutoReply) -> Value {
+    json!({
+        "id": r.id,
+        "address": r.address,
+        "subject": r.subject,
+        "body": r.body,
+        "active": r.active,
+        "start_at": r.start_at,
+        "end_at": r.end_at,
+        "days": r.days,
+    })
+}
+
+fn template_json(t: &ReplyTemplate) -> Value {
+    json!({ "id": t.id, "name": t.name, "subject": t.subject, "body": t.body })
+}
+
+/// The replies for single addresses, the addresses they can be for, and
+/// the saved reply texts.
+pub async fn list_auto_replies(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+) -> ApiResult<Json<Value>> {
+    let id = user.info.id;
+    let replies: Vec<Value> = ctx
+        .store
+        .auto_replies(id)?
+        .iter()
+        .map(auto_reply_json)
+        .collect();
+    let templates: Vec<Value> = ctx
+        .store
+        .reply_templates(id)?
+        .iter()
+        .map(template_json)
+        .collect();
+    Ok(Json(json!({
+        "replies": replies,
+        "templates": templates,
+        "addresses": ctx.store.account_addresses(id)?,
+        "max_replies": MAX_AUTO_REPLIES,
+        "max_templates": MAX_TEMPLATES,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoReplyBody {
+    address: String,
+    #[serde(default)]
+    subject: String,
+    body: String,
+    #[serde(default)]
+    active: bool,
+    start_at: Option<i64>,
+    end_at: Option<i64>,
+    #[serde(default = "three")]
+    days: u32,
+}
+
+fn three() -> u32 {
+    3
+}
+
+/// Adds or changes the reply for one address.
+pub async fn save_auto_reply(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(b): Json<AutoReplyBody>,
+) -> ApiResult<Json<Value>> {
+    let r = ctx.store.save_auto_reply(
+        user.info.id,
+        &AutoReply {
+            id: 0,
+            address: b.address,
+            subject: b.subject,
+            body: b.body,
+            active: b.active,
+            start_at: b.start_at,
+            end_at: b.end_at,
+            days: b.days,
+        },
+    )?;
+    user.audit(
+        &ctx,
+        "automatic reply saved",
+        &format!("{} {}", r.address, if r.active { "on" } else { "off" }),
+    );
+    Ok(Json(json!({ "reply": auto_reply_json(&r) })))
+}
+
+pub async fn delete_auto_reply(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    if !ctx.store.delete_auto_reply(user.info.id, id)? {
+        return Err(ApiError::not_found("no such reply"));
+    }
+    user.audit(&ctx, "automatic reply removed", &id.to_string());
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateBody {
+    name: String,
+    #[serde(default)]
+    subject: String,
+    body: String,
+}
+
+/// Saves a reply text under its name.
+pub async fn save_template(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(b): Json<TemplateBody>,
+) -> ApiResult<Json<Value>> {
+    let t = ctx
+        .store
+        .save_reply_template(user.info.id, &b.name, &b.subject, &b.body)?;
+    Ok(Json(json!({ "template": template_json(&t) })))
+}
+
+pub async fn delete_template(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Value>> {
+    if !ctx.store.delete_reply_template(user.info.id, id)? {
+        return Err(ApiError::not_found("no such template"));
+    }
+    Ok(Json(json!({ "ok": true })))
 }
