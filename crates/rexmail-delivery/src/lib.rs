@@ -7,7 +7,9 @@
 //! header, and a DKIM signature when some of it leaves the server.
 
 use rexmail_mailauth::{Signer, header_facts};
-use rexmail_store::{Store, StoreError, domain_of, normalize_address, now, time::rfc5322};
+use rexmail_store::{
+    Destination, SpamCheck, Store, StoreError, domain_of, normalize_address, now, time::rfc5322,
+};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -175,6 +177,7 @@ impl Delivery {
     /// it for local recipients and queues it for remote ones. Returns how
     /// many local accounts got it and how many remote addresses it was
     /// queued for.
+    #[allow(clippy::too_many_arguments)]
     pub fn finish(
         &self,
         st: &Store,
@@ -183,6 +186,7 @@ impl Delivery {
         received: &str,
         message: &[u8],
         sign_as: Option<&str>,
+        spam: Option<&SpamCheck>,
     ) -> rexmail_store::Result<(usize, usize)> {
         // DKIM only matters to other servers, so only mail leaving this
         // server is signed.
@@ -201,7 +205,7 @@ impl Delivery {
         let mut local = format!("Return-Path: <{mail_from}>\r\n").into_bytes();
         local.extend_from_slice(received.as_bytes());
         local.extend_from_slice(message);
-        let counts = self.deliver(st, mail_from, rcpts, &local, &outbound)?;
+        let counts = self.deliver(st, mail_from, rcpts, &local, &outbound, spam)?;
         if counts.1 > 0 {
             self.queue_wake.notify_one();
         }
@@ -209,7 +213,9 @@ impl Delivery {
     }
 
     /// Stores `local` for local recipients and queues `outbound` for
-    /// remote ones, each address once.
+    /// remote ones, each address once. With a spam check, each local
+    /// recipient's settings decide between the inbox, Junk and the
+    /// quarantine.
     pub fn deliver(
         &self,
         st: &Store,
@@ -217,6 +223,7 @@ impl Delivery {
         rcpts: &[Recipient],
         local: &[u8],
         outbound: &[u8],
+        spam: Option<&SpamCheck>,
     ) -> rexmail_store::Result<(usize, usize)> {
         let mut accounts: Vec<i64> = Vec::new();
         let mut remote: Vec<&str> = Vec::new();
@@ -236,8 +243,25 @@ impl Delivery {
         }
         if !accounts.is_empty() {
             let blob = st.put_blob(local)?;
+            let size = local.len() as u32;
             for id in &accounts {
-                st.deliver_to_inbox(*id, &blob, local.len() as u32)?;
+                let to = match spam {
+                    Some(check) => st.spam_destination(*id, check)?,
+                    None => Destination::Inbox,
+                };
+                match to {
+                    Destination::Inbox => {
+                        st.deliver_to_inbox(*id, &blob, size)?;
+                    }
+                    Destination::Junk => {
+                        st.deliver_to_junk(*id, &blob, size)?;
+                    }
+                    Destination::Quarantine(reason) => {
+                        if let Some(check) = spam {
+                            st.quarantine_add(*id, &blob, size, check, &reason)?;
+                        }
+                    }
+                }
             }
         }
         if !remote.is_empty() {
@@ -291,6 +315,7 @@ impl Delivery {
                     &received,
                     &p.message,
                     p.sign_as.as_deref(),
+                    None,
                 )?;
                 let mut sent_uid = None;
                 if keep_sent && let Some(sent) = st.mailbox(account_id, "Sent")? {

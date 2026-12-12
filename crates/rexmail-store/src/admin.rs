@@ -52,6 +52,8 @@ const MIGRATIONS: &[&str] = &[
     crate::jmap::MIGRATION,
     // 5: API keys, relay hosts and settings.
     crate::apikeys::MIGRATION,
+    // 6: the spam filter.
+    crate::spam::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

@@ -40,7 +40,8 @@ options. rexmail aims for:
 | API keys | ✅ Per user, each with its own scopes (send, read admin data, change admin data), allowed networks and lifetime; stored only as a hash |
 | HTTP send API | ✅ `POST /api/v1/send` with a key: the message's parts or a raw message, from the key owner's own addresses, Bcc removed |
 | Relay hosts | ✅ Per domain or for the whole server, always over TLS with a checked certificate, with or without a login |
-| Spam filter | next |
+| Spam filter | ✅ Built in: rules on the sender checks, headers, links and attachments, a Bayes filter that learns from what people move to Junk and what they read, optional DNS blocklists (none by default), `X-Spam-Status` headers; very spammy mail refused during SMTP unless the recipient allows the sender |
+| Quarantine and per-user spam settings | ✅ Each person picks their own Junk and quarantine scores, keeps allow and block lists, previews held mail as plain text and releases or deletes it; admins keep server-wide lists and see every held message; held mail expires after 30 days |
 
 ## Quick start
 
@@ -99,7 +100,7 @@ The image runs as a non-root user; to bind ports below 1024 give it
 | `rexmail-smtp` | The SMTP server |
 | `rexmail-queue` | Outbound delivery to other servers |
 | `rexmail-mailauth` | DKIM keys and signing |
-| `rexmail-filter` | Checks on incoming mail: SPF, DKIM, DMARC, ARC, reverse DNS; spam scoring next |
+| `rexmail-filter` | Checks on incoming mail: SPF, DKIM, DMARC, ARC, reverse DNS, spam rules, Bayes learning, blocklists |
 | `rexmail-imap` | The IMAP server |
 | `rexmail-delivery` | One path for new mail from SMTP and webmail: From checks, DKIM signing, local delivery and queueing |
 | `rexmail-web` | The web panel and webmail: HTTPS server, API and sessions |

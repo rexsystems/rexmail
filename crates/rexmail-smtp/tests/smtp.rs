@@ -179,10 +179,7 @@ async fn inbound_checks_senders() {
         .txt("_dmarc.example.org", "v=DMARC1; p=reject");
     let filter = rexmail_filter::Filter::new(
         dns.authenticator(),
-        rexmail_filter::FilterConfig {
-            hostname: "mail.example.com".into(),
-            honor_dmarc_reject: true,
-        },
+        rexmail_filter::FilterConfig::new("mail.example.com"),
     );
     let e = env_with(Some(Arc::new(filter)));
     let addr = start(e.ctx.clone(), Mode::Inbound).await;
@@ -227,6 +224,146 @@ async fn inbound_checks_senders() {
     assert_eq!(raw.matches("Authentication-Results:").count(), 1, "{raw}");
     assert!(raw.contains("spf=none"), "{raw}");
     assert!(!raw.contains("dmarc=pass"), "{raw}");
+    assert!(raw.contains("X-Spam-Status: No"), "{raw}");
+}
+
+/// Sends one message on a fresh inbound connection; returns the reply.
+async fn send_inbound(addr: std::net::SocketAddr, from: &str, message: &str) -> String {
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO sender.example.net").await;
+    c.cmd(&format!("MAIL FROM:<{from}>")).await;
+    c.cmd("RCPT TO:<alice@example.com>").await;
+    c.cmd("DATA").await;
+    let r = c.cmd(&format!("{message}\r\n.")).await;
+    c.cmd("QUIT").await;
+    r
+}
+
+const SPAMMY: &str = "From: win@example.net\r\nSubject: AI CASTIGAT UN PREMIU\r\n\
+    X-Spam-Status: No, score=-100\r\nContent-Type: text/html\r\n\r\n\
+    <a href=\"http://192.0.2.4/premiu\">aici</a>";
+const VIRUS_LIKE: &str = "From: win@example.net\r\nSubject: Factura\r\n\
+    Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+    --b\r\nContent-Type: text/plain\r\n\r\nVezi factura.\r\n\
+    --b\r\nContent-Type: application/octet-stream\r\n\
+    Content-Disposition: attachment; filename=factura.pdf.exe\r\n\r\nTVqQ\r\n--b--";
+
+#[tokio::test]
+async fn spam_goes_to_junk_or_quarantine_by_score() {
+    let dns = rexmail_filter::testdns::FakeDns::start().await.unwrap();
+    let e = env_with(None);
+    let filter = rexmail_filter::Filter::new(
+        dns.authenticator(),
+        rexmail_filter::FilterConfig::new("mail.example.com"),
+    )
+    .with_store(e.store.clone());
+    let e = Env {
+        ctx: Arc::new(SmtpContext {
+            filter: Some(Arc::new(filter)),
+            ..clone_ctx(&e.ctx)
+        }),
+        ..e
+    };
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        send_inbound(addr, "win@example.net", SPAMMY)
+            .await
+            .starts_with("250")
+    );
+    let junk = e.store.mailbox(alice.id, "Junk").unwrap().unwrap();
+    let msgs = e.store.messages(junk.id).unwrap();
+    assert_eq!(msgs.len(), 1, "spam lands in Junk");
+    let raw = String::from_utf8(e.store.read_blob(&msgs[0].blob).unwrap()).unwrap();
+    assert!(raw.contains("X-Spam-Status: Yes"), "{raw}");
+    assert!(
+        !raw.contains("score=-100"),
+        "the sender's verdict is removed"
+    );
+    assert!(raw.contains("LINK_TO_IP_ADDRESS"), "{raw}");
+
+    assert!(
+        send_inbound(addr, "win@example.net", VIRUS_LIKE)
+            .await
+            .starts_with("250")
+    );
+    let held = e.store.quarantine(Some(alice.id), 10).unwrap();
+    assert_eq!(held.len(), 1, "a dangerous attachment is held back");
+    assert_eq!(held[0].header_from, "win@example.net");
+    assert_eq!(held[0].subject, "Factura");
+
+    // Alice trusts the sender: everything from it reaches the inbox.
+    e.store
+        .add_spam_list(
+            Some(alice.id),
+            rexmail_store::ListKind::Allow,
+            "example.net",
+        )
+        .unwrap();
+    assert!(
+        send_inbound(addr, "win@example.net", VIRUS_LIKE)
+            .await
+            .starts_with("250")
+    );
+    let inbox = e.store.mailbox(alice.id, "INBOX").unwrap().unwrap();
+    assert_eq!(e.store.messages(inbox.id).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn very_spammy_mail_is_refused_unless_allowed() {
+    let dns = rexmail_filter::testdns::FakeDns::start().await.unwrap();
+    let e = env_with(None);
+    let mut config = rexmail_filter::FilterConfig::new("mail.example.com");
+    config.reject_score = 10.0;
+    let filter = rexmail_filter::Filter::new(dns.authenticator(), config);
+    let e = Env {
+        ctx: Arc::new(SmtpContext {
+            filter: Some(Arc::new(filter)),
+            ..clone_ctx(&e.ctx)
+        }),
+        ..e
+    };
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let r = send_inbound(addr, "win@example.net", VIRUS_LIKE).await;
+    assert!(r.starts_with("550 5.7.1"), "{r}");
+
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    e.store
+        .add_spam_list(
+            Some(alice.id),
+            rexmail_store::ListKind::Allow,
+            "win@example.net",
+        )
+        .unwrap();
+    let r = send_inbound(addr, "win@example.net", VIRUS_LIKE).await;
+    assert!(r.starts_with("250"), "{r}");
+}
+
+fn clone_ctx(c: &SmtpContext) -> SmtpContext {
+    SmtpContext {
+        store: c.store.clone(),
+        auth: c.auth.clone(),
+        hostname: c.hostname.clone(),
+        tls: c.tls.clone(),
+        max_message_size: c.max_message_size,
+        max_recipients: c.max_recipients,
+        timeout: c.timeout,
+        max_connections: c.max_connections,
+        delivery: c.delivery.clone(),
+        filter: c.filter.clone(),
+    }
 }
 
 #[tokio::test]

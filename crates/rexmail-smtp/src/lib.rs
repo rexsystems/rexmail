@@ -559,6 +559,28 @@ async fn cmd_rcpt(
     }
 }
 
+/// Whether a local recipient's allow list names the sender.
+async fn allowed_by_a_recipient(ctx: &SmtpContext, rcpts: &[Recipient], sender: &str) -> bool {
+    let ids: Vec<i64> = rcpts
+        .iter()
+        .filter_map(|r| match r {
+            Recipient::Local(id) => Some(*id),
+            Recipient::Remote(_) => None,
+        })
+        .collect();
+    let sender = sender.to_owned();
+    ctx.store
+        .run(move |st| {
+            ids.iter().any(|id| {
+                matches!(
+                    st.sender_listed(*id, &sender),
+                    Ok(Some(rexmail_store::ListKind::Allow))
+                )
+            })
+        })
+        .await
+}
+
 async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Result<()> {
     if s.mail_from.is_none() {
         return send(conn, "503 5.5.1 Send MAIL first").await;
@@ -640,7 +662,9 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
         session,
     );
     let account = s.auth.as_ref().map(|(id, _)| *id);
-    // Mail from other servers: check who sent it before taking it.
+    // Mail from other servers: check who sent it and score it before
+    // taking it.
+    let mut spam_check = None;
     let body = match (&ctx.filter, account) {
         (Some(filter), None) => {
             let body = filter.strip_forged(&body);
@@ -652,21 +676,26 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
                     &body,
                 )
                 .await;
-            match verdict.action {
-                rexmail_filter::Action::Reject {
-                    code,
-                    enhanced,
-                    text,
-                } => {
-                    info!(session, from = %mail_from, "refused: {text}");
-                    return send(conn, &format!("{code} {enhanced} {text}")).await;
-                }
-                rexmail_filter::Action::Accept { headers } => {
-                    let mut out = headers.into_bytes();
-                    out.extend_from_slice(&body);
-                    out
+            if let Some(reject) = &verdict.reject {
+                let allowed = reject.allow_list_overrides
+                    && allowed_by_a_recipient(ctx, &rcpts, &verdict.sender).await;
+                if !allowed {
+                    info!(session, from = %mail_from, "refused: {}", reject.text);
+                    return send(conn, &reject.reply()).await;
                 }
             }
+            if let Some(score) = &verdict.spam {
+                info!(session, from = %mail_from, score = score.total, "spam score");
+                spam_check = Some(rexmail_store::SpamCheck {
+                    score: score.total,
+                    sender: verdict.sender.clone(),
+                    mail_from: mail_from.clone(),
+                    subject: verdict.subject.clone(),
+                });
+            }
+            let mut out = verdict.headers.into_bytes();
+            out.extend_from_slice(&body);
+            out
         }
         _ => body,
     };
@@ -691,6 +720,7 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
                 &received,
                 &body,
                 sign_as.as_deref(),
+                spam_check.as_ref(),
             )?)
         })
         .await;

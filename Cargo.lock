@@ -3091,6 +3091,7 @@ dependencies = [
  "rexmail-auth",
  "rexmail-config",
  "rexmail-delivery",
+ "rexmail-filter",
  "rexmail-mailauth",
  "rexmail-setup",
  "rexmail-store",

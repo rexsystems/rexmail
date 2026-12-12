@@ -11,6 +11,7 @@ mod apppass;
 mod blob;
 mod jmap;
 mod mail;
+mod spam;
 pub mod time;
 
 pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSession};
@@ -19,6 +20,10 @@ pub use apppass::{AppPassword, Protocol, app_password_hash};
 pub use blob::{BlobId, BlobStore};
 pub use jmap::{ChangeKind, Changes, Upload};
 pub use mail::{ListFilter, ListedMessage, MailboxCounts, Summary};
+pub use spam::{
+    DEFAULT_JUNK_SCORE, DEFAULT_QUARANTINE_SCORE, Destination, ListEntry, ListKind, QuarantineItem,
+    SpamCheck, SpamSettings, normalize_pattern,
+};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{

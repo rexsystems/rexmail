@@ -26,6 +26,7 @@ mod mail;
 mod me;
 mod server;
 mod session;
+mod spam;
 mod totp;
 
 pub use server::{http_redirect, https_config, serve_https};
@@ -195,6 +196,21 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/me/app-passwords/{id}", delete(me::delete_app_password))
         .route("/me/api-keys", get(me::api_keys).post(me::add_api_key))
         .route("/me/api-keys/{id}", delete(me::delete_api_key))
+        .route("/me/spam", get(spam::get_spam).put(spam::set_spam))
+        .route("/me/spam/lists", post(spam::add_list))
+        .route("/me/spam/lists/{id}", delete(spam::delete_list))
+        .route("/me/quarantine", get(spam::my_quarantine))
+        .route(
+            "/quarantine/{id}",
+            get(spam::quarantine_preview).delete(spam::delete_held),
+        )
+        .route("/quarantine/{id}/release", post(spam::release))
+        .route("/quarantine", get(spam::all_quarantine))
+        .route(
+            "/spam/lists",
+            get(spam::server_lists).post(spam::add_server_list),
+        )
+        .route("/spam/lists/{id}", delete(spam::delete_server_list))
         .route("/relays", get(admin::relays).post(admin::add_relay))
         .route("/relays/default", put(admin::set_default_relay))
         .route("/relays/{id}", delete(admin::delete_relay))

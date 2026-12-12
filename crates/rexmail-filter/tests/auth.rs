@@ -2,7 +2,7 @@
 //! domains only.
 
 use rexmail_filter::{
-    Action, Check, Dmarc, Filter, FilterConfig, Spf,
+    Check, Dmarc, Filter, FilterConfig, Spf,
     testdns::{FakeDns, Records},
 };
 use rexmail_store::Store;
@@ -16,10 +16,7 @@ fn ip(s: &str) -> IpAddr {
 }
 
 fn config() -> FilterConfig {
-    FilterConfig {
-        hostname: "mx.example.net".into(),
-        honor_dmarc_reject: true,
-    }
+    FilterConfig::new("mx.example.net")
 }
 
 fn message(from: &str) -> Vec<u8> {
@@ -74,9 +71,8 @@ async fn genuine_mail_passes_everything() {
     assert_eq!(v.auth.dkim_fail, 0);
     assert_eq!(v.auth.dmarc, Dmarc::Pass);
     assert_eq!(v.auth.iprev, Check::Pass);
-    let Action::Accept { headers } = v.action else {
-        panic!("refused: {:?}", v.action)
-    };
+    assert!(v.reject.is_none(), "{:?}", v.reject);
+    let headers = v.headers;
     assert!(headers.starts_with("Authentication-Results: mx.example.net;"));
     for part in ["spf=pass", "dkim=pass", "dmarc=pass", "iprev=pass"] {
         assert!(headers.contains(part), "{part} missing in {headers}");
@@ -97,12 +93,9 @@ async fn forged_sender_is_refused_when_the_domain_asks() {
     assert!(v.auth.dkim_pass.is_empty());
     assert_eq!(v.auth.dmarc, Dmarc::Fail);
     assert_eq!(v.auth.from_domain, "example.com");
-    match v.action {
-        Action::Reject { code, enhanced, .. } => {
-            assert_eq!((code, enhanced), (550, "5.7.1"));
-        }
-        other => panic!("accepted: {other:?}"),
-    }
+    let r = v.reject.expect("refused");
+    assert_eq!((r.code, r.enhanced), (550, "5.7.1"));
+    assert!(!r.allow_list_overrides);
 
     // With the policy switched off the message gets in, marked as failing.
     let lenient = Filter::new(
@@ -115,9 +108,8 @@ async fn forged_sender_is_refused_when_the_domain_asks() {
     let v = lenient
         .check(ip(BAD_IP), "spam.example.org", "ana@example.com", &raw)
         .await;
-    let Action::Accept { headers } = v.action else {
-        panic!("refused")
-    };
+    assert!(v.reject.is_none());
+    let headers = v.headers;
     assert!(headers.contains("dmarc=fail"), "{headers}");
     assert!(headers.contains("spf=fail"), "{headers}");
 }
@@ -137,7 +129,7 @@ async fn a_relaxed_policy_only_marks_the_failure() {
     assert_eq!(v.auth.spf, Spf::SoftFail);
     assert_eq!(v.auth.dmarc, Dmarc::Fail);
     assert_eq!(v.auth.iprev, Check::Fail);
-    assert!(matches!(v.action, Action::Accept { .. }));
+    assert!(v.reject.is_none());
 }
 
 #[tokio::test]
@@ -151,7 +143,7 @@ async fn domains_without_records_are_neither_good_nor_bad() {
         .await;
     assert_eq!(v.auth.spf, Spf::None);
     assert_eq!(v.auth.dmarc, Dmarc::None);
-    assert!(matches!(v.action, Action::Accept { .. }));
+    assert!(v.reject.is_none());
 }
 
 #[test]

@@ -114,6 +114,25 @@ pub struct FilterConfig {
     /// `p=reject`.
     #[serde(default = "yes")]
     pub honor_dmarc_reject: bool,
+    /// Score incoming mail for spam. Each account's thresholds then pick
+    /// the inbox, Junk or the quarantine.
+    #[serde(default = "yes")]
+    pub spam: bool,
+    /// Refuse mail scoring this much or more during the SMTP transaction,
+    /// unless a recipient allows the sender.
+    #[serde(default = "default_reject_score")]
+    pub reject_score: f64,
+    /// DNS blocklists to check senders against, such as `bl.example.net`.
+    /// None by default: read each list's terms first, many don't allow
+    /// queries through public resolvers or from commercial use.
+    #[serde(default)]
+    pub blocklists: Vec<String>,
+    /// Points added for each blocklist that lists the sender.
+    #[serde(default = "default_blocklist_points")]
+    pub blocklist_points: f64,
+    /// Days held mail stays in the quarantine.
+    #[serde(default = "default_quarantine_days")]
+    pub quarantine_days: i64,
 }
 
 impl Default for FilterConfig {
@@ -121,8 +140,25 @@ impl Default for FilterConfig {
         Self {
             check_senders: true,
             honor_dmarc_reject: true,
+            spam: true,
+            reject_score: default_reject_score(),
+            blocklists: Vec::new(),
+            blocklist_points: default_blocklist_points(),
+            quarantine_days: default_quarantine_days(),
         }
     }
+}
+
+fn default_reject_score() -> f64 {
+    20.0
+}
+
+fn default_blocklist_points() -> f64 {
+    3.0
+}
+
+fn default_quarantine_days() -> i64 {
+    30
 }
 
 fn yes() -> bool {

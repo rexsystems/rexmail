@@ -161,8 +161,17 @@ pub async fn authenticate(
     }
 }
 
+/// Spam verdict headers; ours replace whatever a sender put there.
+const SPAM_HEADERS: &[&str] = &[
+    "x-spam-score",
+    "x-spam-status",
+    "x-spam-flag",
+    "x-spam-level",
+];
+
 /// Removes `Authentication-Results` headers that claim to come from this
-/// server, so a sender can't forge our verdict (RFC 8601 section 5).
+/// server, and any spam verdict headers, so a sender can't forge our
+/// verdict (RFC 8601 section 5).
 pub fn strip_forged(raw: &[u8], hostname: &str) -> Vec<u8> {
     let end = raw
         .windows(4)
@@ -175,7 +184,7 @@ pub fn strip_forged(raw: &[u8], hostname: &str) -> Vec<u8> {
     for line in head.split_inclusive(|&b| b == b'\n') {
         let folded = matches!(line.first(), Some(b' ' | b'\t'));
         if !folded {
-            skipping = false;
+            skipping = SPAM_HEADERS.iter().any(|h| header_value(line, h).is_some());
             if let Some(v) = header_value(line, "authentication-results") {
                 let id = v
                     .trim_start()

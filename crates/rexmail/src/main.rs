@@ -344,14 +344,20 @@ async fn serve(config: Config) -> Result<()> {
         &config.server.hostname,
     ));
     let queue_wake = delivery.queue_wake.clone();
-    let filter = if config.filter.check_senders {
+    let fc = &config.filter;
+    let filter = if fc.check_senders || fc.spam {
         let f = rexmail_filter::Filter::with_system_dns(rexmail_filter::FilterConfig {
             hostname: config.server.hostname.clone(),
-            honor_dmarc_reject: config.filter.honor_dmarc_reject,
-        })?;
+            honor_dmarc_reject: fc.check_senders && fc.honor_dmarc_reject,
+            spam: fc.spam,
+            reject_score: fc.reject_score,
+            blocklists: fc.blocklists.clone(),
+            blocklist_points: fc.blocklist_points,
+        })?
+        .with_store(store.clone());
         Some(Arc::new(f))
     } else {
-        warn!("sender checks (SPF, DKIM, DMARC) are switched off");
+        warn!("sender checks and the spam filter are switched off");
         None
     };
     let smtp = Arc::new(rexmail_smtp::SmtpContext {
@@ -461,6 +467,12 @@ async fn serve(config: Config) -> Result<()> {
     });
     tokio::spawn(rexmail_queue::run(queue));
     tokio::spawn(maintenance(store.clone()));
+    if config.filter.spam {
+        tokio::spawn(rexmail_filter::housekeeping(
+            store.clone(),
+            config.filter.quarantine_days,
+        ));
+    }
     info!(
         "rexmail {} running as {}",
         env!("CARGO_PKG_VERSION"),

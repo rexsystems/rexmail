@@ -47,5 +47,10 @@ reach. Status: ✅ done, 🚧 planned.
 | Disk filled through uploads | 25 MB per upload, 200 MB waiting per account, unused uploads removed after a day ✅ |
 | Spoofed sender domains on incoming mail | SPF, DKIM, DMARC and ARC checked; DMARC `p=reject` honored ✅ |
 | Forged `Authentication-Results` headers | headers naming this server removed before ours is added ✅ |
+| Forged spam verdicts | incoming `X-Spam-*` headers removed before ours is added ✅ |
+| Poisoning the Bayes filter | it learns only from what each person moved to Junk or read and kept a day, counted once per message, and starts scoring after 50 of each ✅ |
+| Malicious content in held mail | the quarantine preview shows plain text only, never HTML or pictures ✅; nobody sees another person's held mail except admins ✅ |
+| Spammers whitelisting themselves | allow lists live on the recipient's side and can't override a DMARC `p=reject` ✅ |
+| Leaking who mails whom to blocklist services | no DNS blocklists unless an admin adds them ✅ |
 | Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
 | Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |

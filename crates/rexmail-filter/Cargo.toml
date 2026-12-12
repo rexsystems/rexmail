@@ -15,10 +15,10 @@ workspace = true
 hickory-resolver = "0.26"
 mail-auth = { version = "0.17.1", default-features = false, features = ["aws-lc-rs", "arc"] }
 mail-parser = "1.0.4"
+rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
 tokio = { version = "1.54.2", features = ["full"] }
 tracing = "0.1.44"
 
 [dev-dependencies]
 rexmail-mailauth = { path = "../rexmail-mailauth" }
-rexmail-store = { path = "../rexmail-store" }
 tempfile = "3.27.0"
