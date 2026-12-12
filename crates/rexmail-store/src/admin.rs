@@ -64,6 +64,9 @@ const MIGRATIONS: &[&str] = &[
     crate::delegation::MIGRATION,
     // 11: forwarding hosts.
     crate::forwarding::MIGRATION,
+    // 12: catch-alls, tags, alias domains, temporary aliases, send-as,
+    // BCC and recipient maps, domain footers.
+    crate::addressing::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -384,9 +387,10 @@ impl Store {
         let conn = self.conn();
         let mut st = conn.prepare(
             "SELECT x.address, a.address FROM aliases x
-             JOIN accounts a ON a.id = x.account_id ORDER BY x.address",
+             JOIN accounts a ON a.id = x.account_id
+             WHERE x.expires_at IS NULL OR x.expires_at > ?1 ORDER BY x.address",
         )?;
-        let rows = st.query_map([], |r| {
+        let rows = st.query_map([crate::now()], |r| {
             Ok(Alias {
                 address: r.get(0)?,
                 target: r.get(1)?,

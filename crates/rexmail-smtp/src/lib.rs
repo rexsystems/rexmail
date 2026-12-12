@@ -564,7 +564,13 @@ async fn cmd_rcpt(
             if full.is_some() {
                 return send(conn, "452 4.2.2 The mailbox is full; try again later").await;
             }
-            s.rcpts.push(Recipient::Local(account_id));
+            let lookup = addr.clone();
+            let rcpt = ctx
+                .store
+                .run(move |st| rexmail_delivery::local_recipient(st, &lookup, account_id))
+                .await
+                .unwrap_or(Recipient::Local(account_id));
+            s.rcpts.push(rcpt);
             send(conn, "250 2.1.5 OK").await
         }
         Ok(Route::NoSuchUser) => {
@@ -615,13 +621,7 @@ async fn requires_tls(ctx: &SmtpContext, account_id: i64) -> bool {
 
 /// Whether a local recipient's allow list names the sender.
 async fn allowed_by_a_recipient(ctx: &SmtpContext, rcpts: &[Recipient], sender: &str) -> bool {
-    let ids: Vec<i64> = rcpts
-        .iter()
-        .filter_map(|r| match r {
-            Recipient::Local(id) => Some(*id),
-            Recipient::Remote(_) => None,
-        })
-        .collect();
+    let ids: Vec<i64> = rcpts.iter().filter_map(Recipient::account).collect();
     let sender = sender.to_owned();
     ctx.store
         .run(move |st| {

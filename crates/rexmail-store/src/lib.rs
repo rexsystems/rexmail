@@ -5,6 +5,7 @@
 //! backend stays behind it so PostgreSQL or S3 can be added later without
 //! touching the protocol code.
 
+mod addressing;
 mod admin;
 mod apikeys;
 mod apppass;
@@ -19,6 +20,10 @@ mod spam;
 pub mod time;
 mod tls;
 
+pub use addressing::{
+    AliasDomain, BccKind, BccMap, DomainOptions, MAX_TEMPORARY_ALIASES, MAX_TEMPORARY_DAYS,
+    PlusMode, RecipientMap, Resolved, SendAsGrant, TemporaryAlias, tag_folder,
+};
 pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSession};
 pub use apikeys::{ApiKey, RelayHost, Scope, api_key_hash, check_networks, ip_in};
 pub use apppass::{AppPassword, Protocol, app_password_hash};
@@ -520,20 +525,11 @@ impl Store {
             .optional()?)
     }
 
-    /// Finds which account receives mail for `address`, by address or alias.
+    /// Finds which account receives mail for `address`: by address or
+    /// alias, and by whatever the domain turned on (tags, catch-all,
+    /// alias domains, recipient maps).
     pub fn resolve_recipient(&self, address: &str) -> Result<Option<i64>> {
-        let Ok(address) = normalize_address(address) else {
-            return Ok(None);
-        };
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT id FROM accounts WHERE address = ?1
-                 UNION ALL SELECT account_id FROM aliases WHERE address = ?1 LIMIT 1",
-                [&address],
-                |r| r.get(0),
-            )
-            .optional()?)
+        Ok(self.resolve_detail(address)?.map(|r| r.account_id))
     }
 
     pub fn add_alias(&self, alias: &str, target: &str) -> Result<()> {
@@ -547,7 +543,7 @@ impl Store {
         let account = self
             .account_by_address(target)?
             .ok_or_else(|| StoreError::NotFound(target.to_owned()))?;
-        if self.resolve_recipient(&alias)?.is_some() {
+        if self.owner_of(&alias)?.is_some() {
             return Err(StoreError::Exists(alias));
         }
         self.conn().execute(
@@ -557,9 +553,11 @@ impl Store {
         Ok(())
     }
 
-    /// True when `account_id` may send as `address` (own address or alias).
+    /// True when `account_id` may send as `address`: its own address, a
+    /// live alias, either through an alias domain, or an address an
+    /// admin let it send as. Catch-alls and tags never count.
     pub fn may_send_as(&self, account_id: i64, address: &str) -> Result<bool> {
-        Ok(self.resolve_recipient(address)? == Some(account_id))
+        Ok(self.owner_of(address)? == Some(account_id) || self.has_send_as(account_id, address)?)
     }
 
     // ----- mailboxes -----

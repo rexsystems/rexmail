@@ -8,8 +8,8 @@
 
 use rexmail_mailauth::{Signer, header_facts};
 use rexmail_store::{
-    Destination, SendLimitHit, SpamCheck, Store, StoreError, domain_of, normalize_address, now,
-    time::rfc5322,
+    BccKind, Destination, PlusMode, SendLimitHit, SpamCheck, Store, StoreError, domain_of,
+    normalize_address, now, time::rfc5322,
 };
 use std::sync::{
     Arc,
@@ -18,7 +18,10 @@ use std::sync::{
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
+mod addressing;
 mod booking;
+
+pub use addressing::{add_footer, tag_subject};
 
 /// Hands accepted mail to mailboxes and the queue.
 pub struct Delivery {
@@ -37,8 +40,21 @@ pub struct Delivery {
 pub enum Recipient {
     /// An account on this server.
     Local(i64),
+    /// An account on this server, reached at a tagged address
+    /// (`name+tag@`) whose domain files or marks such mail.
+    Tagged(i64, String, PlusMode),
     /// An address somewhere else.
     Remote(String),
+}
+
+impl Recipient {
+    /// The account on this server, for a local recipient.
+    pub fn account(&self) -> Option<i64> {
+        match self {
+            Recipient::Local(id) | Recipient::Tagged(id, ..) => Some(*id),
+            Recipient::Remote(_) => None,
+        }
+    }
 }
 
 /// Where an address leads.
@@ -154,12 +170,29 @@ pub const MAX_RECIPIENTS: usize = 100;
 
 /// Looks up where an address leads.
 pub fn route(st: &Store, address: &str) -> rexmail_store::Result<Route> {
-    if !st.is_local_domain(domain_of(address))? {
+    if !st.accepts_domain(domain_of(address))? {
         return Ok(Route::Remote);
     }
     Ok(match st.resolve_recipient(address)? {
         Some(id) => Route::Local(id),
         None => Route::NoSuchUser,
+    })
+}
+
+/// The recipient for an address that `route` found at account `id`,
+/// with the tag it carried when its domain files or marks tagged mail.
+pub fn local_recipient(st: &Store, address: &str, id: i64) -> rexmail_store::Result<Recipient> {
+    Ok(match st.resolve_detail(address)? {
+        Some(r)
+            if r.account_id == id
+                && matches!(r.plus_mode, PlusMode::Folder | PlusMode::Subject) =>
+        {
+            match r.tag {
+                Some(tag) => Recipient::Tagged(id, tag, r.plus_mode),
+                None => Recipient::Local(id),
+            }
+        }
+        _ => Recipient::Local(id),
     })
 }
 
@@ -256,17 +289,32 @@ impl Delivery {
         // DKIM only matters to other servers, so only mail leaving this
         // server is signed.
         let has_remote = rcpts.iter().any(|r| matches!(r, Recipient::Remote(_)));
+        // A domain's footer goes on mail its accounts send to other
+        // servers, before the signature, so the signature covers it.
+        let footed;
+        let out_message = match (sender, has_remote) {
+            (Some(_), true) => {
+                let d = st.domain_options(domain_of(mail_from))?;
+                if d.footer_on {
+                    footed = add_footer(message, &d.footer_text, &d.footer_html);
+                    &footed[..]
+                } else {
+                    message
+                }
+            }
+            _ => message,
+        };
         let signature = match (sign_as, has_remote) {
             (Some(domain), true) => self
                 .dkim
-                .sign(st, domain, message)
+                .sign(st, domain, out_message)
                 .map_err(|e| StoreError::Invalid(e.to_string()))?,
             _ => Vec::new(),
         };
-        let mut outbound = Vec::with_capacity(received.len() + signature.len() + message.len());
+        let mut outbound = Vec::with_capacity(received.len() + signature.len() + out_message.len());
         outbound.extend_from_slice(received.as_bytes());
         outbound.extend_from_slice(&signature);
-        outbound.extend_from_slice(message);
+        outbound.extend_from_slice(out_message);
         let mut local = format!("Return-Path: <{mail_from}>\r\n").into_bytes();
         local.extend_from_slice(received.as_bytes());
         local.extend_from_slice(message);
@@ -307,13 +355,18 @@ impl Delivery {
         sender: Option<i64>,
         depth: u8,
     ) -> rexmail_store::Result<(usize, usize)> {
-        let mut accounts: Vec<i64> = Vec::new();
+        let mut accounts: Vec<(i64, Option<(&str, PlusMode)>)> = Vec::new();
         let mut remote: Vec<&str> = Vec::new();
         for r in rcpts {
             match r {
                 Recipient::Local(id) => {
-                    if !accounts.contains(id) {
-                        accounts.push(*id);
+                    if !accounts.iter().any(|(a, _)| a == id) {
+                        accounts.push((*id, None));
+                    }
+                }
+                Recipient::Tagged(id, tag, mode) => {
+                    if !accounts.iter().any(|(a, _)| a == id) {
+                        accounts.push((*id, Some((tag.as_str(), *mode))));
                     }
                 }
                 Recipient::Remote(a) => {
@@ -324,27 +377,52 @@ impl Delivery {
             }
         }
         if !accounts.is_empty() {
-            let blob = st.put_blob(local)?;
-            let size = local.len() as u32;
-            for id in &accounts {
+            let plain = st.put_blob(local)?;
+            for (id, tag) in &accounts {
+                let id = *id;
+                // Subject tags change the message, so that copy gets a
+                // blob of its own.
+                let tagged;
+                let (message, blob, folder) = match tag {
+                    Some((t, PlusMode::Subject)) => {
+                        tagged = tag_subject(local, t);
+                        let b = st.put_blob(&tagged)?;
+                        (&tagged[..], b, None)
+                    }
+                    Some((t, PlusMode::Folder)) => {
+                        (local, plain.clone(), rexmail_store::tag_folder(t))
+                    }
+                    _ => (local, plain.clone(), None),
+                };
+                let size = message.len() as u32;
                 let to = match spam {
-                    Some(check) => st.spam_destination(*id, check)?,
+                    Some(check) => st.spam_destination(id, check)?,
                     None => Destination::Inbox,
                 };
                 if let Destination::Quarantine(reason) = &to {
                     if let Some(check) = spam {
-                        st.quarantine_add(*id, &blob, size, check, reason)?;
+                        st.quarantine_add(id, &blob, size, check, reason)?;
                     }
                     continue;
                 }
                 if let Some(from) = sender
                     && depth == 0
                 {
-                    self.answer_invitation(st, *id, from, local);
+                    self.answer_invitation(st, id, from, message);
                 }
                 let junk = matches!(to, Destination::Junk);
-                self.apply_rules(st, *id, mail_from, local, &blob, junk, spam, depth)?;
-                self.warn_about_quota(st, *id)?;
+                self.apply_rules(
+                    st,
+                    id,
+                    mail_from,
+                    message,
+                    &blob,
+                    junk,
+                    spam,
+                    depth,
+                    folder.as_deref(),
+                )?;
+                self.warn_about_quota(st, id)?;
             }
         }
         if !remote.is_empty() {
@@ -353,7 +431,68 @@ impl Delivery {
                 st.enqueue(mail_from, r, &blob)?;
             }
         }
+        if depth == 0 {
+            let ids: Vec<i64> = accounts.iter().map(|(id, _)| *id).collect();
+            self.copy_by_bcc_maps(st, mail_from, sender, &ids, local, outbound)?;
+        }
         Ok((accounts.len(), remote.len()))
+    }
+
+    /// Sends the copies that BCC maps ask for: of mail an account here
+    /// sent while signed in, and of mail that reached accounts here.
+    /// Copies skip the receiving account's rules and are never copied
+    /// again, so maps can't loop.
+    fn copy_by_bcc_maps(
+        &self,
+        st: &Store,
+        mail_from: &str,
+        sender: Option<i64>,
+        accounts: &[i64],
+        local: &[u8],
+        outbound: &[u8],
+    ) -> rexmail_store::Result<()> {
+        // (copy to, envelope sender for a copy that leaves the server)
+        let mut copies: Vec<(String, String)> = Vec::new();
+        if sender.is_some() && !mail_from.is_empty() {
+            for b in st.bcc_for(BccKind::Sender, mail_from)? {
+                if !copies.iter().any(|(c, _)| *c == b) {
+                    copies.push((b, mail_from.to_owned()));
+                }
+            }
+        }
+        for id in accounts {
+            let Some(info) = st.account_info(*id)? else {
+                continue;
+            };
+            for b in st.bcc_for(BccKind::Recipient, &info.address)? {
+                if !copies.iter().any(|(c, _)| *c == b) {
+                    copies.push((b, info.address.clone()));
+                }
+            }
+        }
+        let mut queued = false;
+        for (to, envelope) in copies {
+            match route(st, &to)? {
+                Route::Local(id) => {
+                    let b = st.put_blob(local)?;
+                    st.deliver_to_inbox(id, &b, local.len() as u32)?;
+                }
+                Route::NoSuchUser => {
+                    info!(to, "BCC map points at a missing local address");
+                    continue;
+                }
+                Route::Remote => {
+                    let b = st.put_blob(strip_return_path(outbound))?;
+                    st.enqueue(&envelope, &to, &b)?;
+                    queued = true;
+                }
+            }
+            info!(to, "copied by a BCC map");
+        }
+        if queued {
+            self.queue_wake.notify_one();
+        }
+        Ok(())
     }
 
     /// Lets a resource account answer a meeting invitation. A failure
@@ -435,6 +574,7 @@ impl Delivery {
         junk: bool,
         spam: Option<&SpamCheck>,
         depth: u8,
+        tag_folder: Option<&str>,
     ) -> rexmail_store::Result<()> {
         let size = local.len() as u32;
         let Some(info) = st.account_info(account_id)? else {
@@ -460,7 +600,15 @@ impl Delivery {
         for f in &plan.keep {
             let mailbox = match &f.folder {
                 None if junk => st.mailbox(account_id, "Junk")?,
-                None => None,
+                // A tagged address files into its folder, unless the
+                // account's own rules chose one.
+                None => match tag_folder {
+                    Some(name) => match st.mailbox(account_id, name)? {
+                        Some(m) => Some(m),
+                        None => st.create_mailbox(account_id, name).ok(),
+                    },
+                    None => None,
+                },
                 Some(name) => match st.mailbox(account_id, name)? {
                     Some(m) => Some(m),
                     None if f.create => st.create_mailbox(account_id, name).ok(),
@@ -599,7 +747,7 @@ impl Delivery {
                     let addr = normalize_address(r)
                         .map_err(|_| SubmitError::BadAddress(r.trim().to_owned()))?;
                     routed.push(match route(st, &addr)? {
-                        Route::Local(id) => Recipient::Local(id),
+                        Route::Local(id) => local_recipient(st, &addr, id)?,
                         Route::NoSuchUser => return Err(SubmitError::NoSuchUser(addr)),
                         Route::Remote => Recipient::Remote(addr),
                     });
@@ -717,6 +865,123 @@ mod tests {
             .unwrap();
         assert_eq!((r.local, r.queued), (0, 1));
         assert_eq!(dl.store.queue_len().unwrap(), 1);
+    }
+
+    fn inbox_texts(st: &Store, account: i64, folder: &str) -> Vec<String> {
+        let Some(m) = st.mailbox(account, folder).unwrap() else {
+            return Vec::new();
+        };
+        st.messages(m.id)
+            .unwrap()
+            .iter()
+            .map(|x| String::from_utf8(st.read_blob(&x.blob).unwrap()).unwrap())
+            .collect()
+    }
+
+    fn inbound(dl: &Delivery, to: &str) -> rexmail_store::Result<Route> {
+        let st = &dl.store;
+        let r = route(st, to)?;
+        if let Route::Local(id) = r {
+            let rcpt = local_recipient(st, to, id)?;
+            let m =
+                format!("From: friend@remote.example\r\nTo: {to}\r\nSubject: hi\r\n\r\nhello\r\n");
+            dl.finish(
+                st,
+                "friend@remote.example",
+                &[rcpt],
+                "",
+                m.as_bytes(),
+                None,
+                None,
+                None,
+            )?;
+        }
+        Ok(r)
+    }
+
+    #[tokio::test]
+    async fn nothing_answers_or_copies_mail_until_someone_turns_it_on() {
+        let (_d, dl, a, b) = setup();
+        let st = &dl.store;
+        // Unknown and tagged addresses are refused on a fresh domain.
+        assert_eq!(
+            inbound(&dl, "nobody@example.com").unwrap(),
+            Route::NoSuchUser
+        );
+        assert_eq!(
+            inbound(&dl, "bob+shop@example.com").unwrap(),
+            Route::NoSuchUser
+        );
+        assert_eq!(inbound(&dl, "bob@example.net").unwrap(), Route::Remote);
+        // Plain mail arrives once, and nothing goes out: no automatic
+        // reply, no forward, no copy.
+        inbound(&dl, "bob@example.com").unwrap();
+        assert_eq!(inbox_texts(st, b, "INBOX").len(), 1);
+        assert_eq!(st.queue_len().unwrap(), 0);
+        assert!(inbox_texts(st, a, "INBOX").is_empty());
+        // A signed-in sender's remote mail goes out once, without a footer.
+        dl.submit(
+            a,
+            vec!["x@remote.example".into()],
+            msg("alice@example.com"),
+            "HTTPSA",
+            false,
+        )
+        .await
+        .unwrap();
+        let q = st.due(10).unwrap();
+        assert_eq!(q.len(), 1);
+        let out = String::from_utf8(st.read_blob(&q[0].blob).unwrap()).unwrap();
+        assert!(out.ends_with("hello\r\n"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn address_options_once_turned_on() {
+        let (_d, dl, a, b) = setup();
+        let st = &dl.store;
+        let mut o = st.domain_options("example.com").unwrap();
+        o.plus_mode = PlusMode::Folder;
+        o.catch_all = Some("alice@example.com".into());
+        o.footer_on = true;
+        o.footer_text = "Example Ltd".into();
+        st.set_domain_options(&o).unwrap();
+        st.add_alias_domain("example.net", "example.com").unwrap();
+        st.add_bcc_map(BccKind::Recipient, "bob@example.com", "alice@example.com")
+            .unwrap();
+
+        inbound(&dl, "bob+Shop@example.net").unwrap();
+        let filed = inbox_texts(st, b, "shop");
+        assert_eq!(filed.len(), 1, "tagged mail is filed in its folder");
+        assert!(inbox_texts(st, b, "INBOX").is_empty());
+        // The BCC map copied it to Alice.
+        assert_eq!(inbox_texts(st, a, "INBOX").len(), 1);
+
+        inbound(&dl, "whoever@example.com").unwrap();
+        assert_eq!(
+            inbox_texts(st, a, "INBOX").len(),
+            2,
+            "the catch-all took it"
+        );
+
+        o.plus_mode = PlusMode::Subject;
+        st.set_domain_options(&o).unwrap();
+        inbound(&dl, "bob+news@example.com").unwrap();
+        let inbox = inbox_texts(st, b, "INBOX");
+        assert!(inbox[0].contains("Subject: [news] hi"), "{}", inbox[0]);
+
+        dl.submit(
+            a,
+            vec!["x@remote.example".into()],
+            msg("alice@example.com"),
+            "HTTPSA",
+            false,
+        )
+        .await
+        .unwrap();
+        let q = st.due(10).unwrap();
+        let out = String::from_utf8(st.read_blob(&q[0].blob).unwrap()).unwrap();
+        assert!(out.contains("DKIM-Signature"));
+        assert!(out.ends_with("hello\r\n\r\nExample Ltd\r\n"), "{out}");
     }
 
     #[tokio::test]

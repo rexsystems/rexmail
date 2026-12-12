@@ -230,6 +230,7 @@ impl Store {
         }
         let mut st = conn.prepare_cached(
             "SELECT address FROM aliases WHERE account_id = ?1 AND address NOT LIKE '@%'
+             AND (expires_at IS NULL OR expires_at > strftime('%s', 'now'))
              ORDER BY address",
         )?;
         for a in st.query_map([account_id], |r| r.get::<_, String>(0))? {
