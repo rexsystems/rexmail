@@ -427,16 +427,20 @@ function ComposeSheet({
                     <ChevronDownIcon />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-60">
+                <DropdownMenuContent align="start" className="w-72">
                   <DropdownMenuLabel>Send later</DropdownMenuLabel>
                   <DropdownMenuItem onSelect={() => send.mutate(morning(1))}>
-                    <span className="flex-1">Tomorrow morning</span>
+                    <span className="flex-1 whitespace-nowrap">
+                      Tomorrow morning
+                    </span>
                     <span className="text-xs text-muted-foreground">
                       {dateTime(morning(1))}
                     </span>
                   </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => send.mutate(nextMonday())}>
-                    <span className="flex-1">Monday morning</span>
+                    <span className="flex-1 whitespace-nowrap">
+                      Monday morning
+                    </span>
                     <span className="text-xs text-muted-foreground">
                       {dateTime(nextMonday())}
                     </span>
