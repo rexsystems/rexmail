@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarDaysIcon,
+  ClockFadingIcon,
+  SignpostIcon,
   DatabaseBackupIcon,
   ForwardIcon,
   GaugeIcon,
@@ -67,6 +69,7 @@ const adminLinks = [
   { to: "/domains", label: "Domains", icon: GlobeIcon },
   { to: "/accounts", label: "Accounts", icon: UsersIcon },
   { to: "/aliases", label: "Aliases", icon: AtSignIcon },
+  { to: "/addresses", label: "Address rules", icon: SignpostIcon },
   { to: "/resources", label: "Rooms and equipment", icon: DoorOpenIcon },
   { to: "/relays", label: "Relay hosts", icon: WaypointsIcon },
   { to: "/forwarding", label: "Forwarding hosts", icon: ServerIcon },
@@ -79,7 +82,14 @@ const adminLinks = [
 
 /** What a domain admin gets: their domains, accounts and aliases. */
 const domainAdminLinks = adminLinks.filter((l) =>
-  ["/domains", "/accounts", "/aliases", "/resources", "/limits"].includes(l.to),
+  [
+    "/domains",
+    "/accounts",
+    "/aliases",
+    "/addresses",
+    "/resources",
+    "/limits",
+  ].includes(l.to),
 );
 
 const roleIcons: Record<Role, typeof InboxIcon> = {
@@ -426,6 +436,14 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
         <NavLink to="/import" onClick={onNavigate} className={linkClass}>
           <ImportIcon className="size-4 opacity-70" />
           Import mail
+        </NavLink>
+        <NavLink
+          to="/temporary-addresses"
+          onClick={onNavigate}
+          className={linkClass}
+        >
+          <ClockFadingIcon className="size-4 opacity-70" />
+          Temporary addresses
         </NavLink>
         <NavLink to="/filters" onClick={onNavigate} className={linkClass}>
           <ForwardIcon className="size-4 opacity-70" />

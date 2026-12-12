@@ -603,3 +603,193 @@ async fn forwarding_hosts_are_for_server_admins() {
     assert_eq!(list, json!([]));
     assert!(p.store.forwarding_hosts().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn address_options_and_who_may_change_them() {
+    let p = start().await;
+    let admin = client();
+    login(&admin, &p, "admin@x.org", "admin password 1").await;
+    let (_, all) = call(&admin, &p, "GET", "/api/accounts", json!(null)).await;
+    let dana = id_of(&all, "dana@x.org");
+    call(
+        &admin,
+        &p,
+        "PUT",
+        &format!("/api/accounts/{dana}/manages"),
+        json!({ "domains": ["x.org"] }),
+    )
+    .await;
+
+    // Off on a new domain.
+    let (s, o) = call(&admin, &p, "GET", "/api/domains/x.org/options", json!(null)).await;
+    assert_eq!(s, 200);
+    assert_eq!(o["catch_all"], Value::Null);
+    assert_eq!(o["plus_mode"], "off");
+    assert_eq!(o["footer_on"], false);
+
+    let d = client();
+    login(&d, &p, "dana@x.org", "long password 1").await;
+    // A domain admin sets their own domain, not another one, and the
+    // catch-all must live on the same domain.
+    let (s, _) = call(
+        &d,
+        &p,
+        "PUT",
+        "/api/domains/x.org/options",
+        json!({ "catch_all": "carol@y.org", "plus_mode": "folder" }),
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, o) = call(
+        &d,
+        &p,
+        "PUT",
+        "/api/domains/x.org/options",
+        json!({ "catch_all": "bob@x.org", "plus_mode": "folder" }),
+    )
+    .await;
+    assert_eq!(s, 200, "{o}");
+    assert_eq!(o["catch_all"], "bob@x.org");
+    let (s, _) = call(
+        &d,
+        &p,
+        "PUT",
+        "/api/domains/y.org/options",
+        json!({ "plus_mode": "inbox" }),
+    )
+    .await;
+    assert_eq!(s, 404);
+    assert_eq!(
+        p.store.resolve_recipient("stray@x.org").unwrap(),
+        Some(p.bob)
+    );
+
+    // Send-as grants within the domain.
+    let (s, _) = call(
+        &d,
+        &p,
+        "POST",
+        "/api/send-as",
+        json!({ "account": "bob@x.org", "address": "info@x.org" }),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert!(p.store.may_send_as(p.bob, "info@x.org").unwrap());
+    let (s, _) = call(
+        &d,
+        &p,
+        "POST",
+        "/api/send-as",
+        json!({ "account": "bob@x.org", "address": "carol@y.org" }),
+    )
+    .await;
+    assert_eq!(s, 404);
+    let (s, _) = call(
+        &d,
+        &p,
+        "DELETE",
+        "/api/send-as?account=bob@x.org&address=info@x.org",
+        json!(null),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert!(!p.store.may_send_as(p.bob, "info@x.org").unwrap());
+
+    // Copies and new domains are for server admins only.
+    let (s, _) = call(
+        &d,
+        &p,
+        "POST",
+        "/api/bcc-maps",
+        json!({ "kind": "recipient", "pattern": "@x.org", "bcc": "archive@y.org" }),
+    )
+    .await;
+    assert_eq!(s, 403);
+    let (s, _) = call(
+        &d,
+        &p,
+        "POST",
+        "/api/alias-domains",
+        json!({ "name": "x.example", "target": "x.org" }),
+    )
+    .await;
+    assert_eq!(s, 403);
+    let (s, m) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/bcc-maps",
+        json!({ "kind": "recipient", "pattern": "@x.org", "bcc": "archive@y.org" }),
+    )
+    .await;
+    assert_eq!(s, 200, "{m}");
+    let (s, _) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/alias-domains",
+        json!({ "name": "x.example", "target": "x.org" }),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(p.store.owner_of("bob@x.example").unwrap(), Some(p.bob));
+
+    // Recipient maps must point at a real account.
+    let (s, _) = call(
+        &d,
+        &p,
+        "POST",
+        "/api/recipient-maps",
+        json!({ "original": "old@x.org", "target": "nobody@x.org" }),
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, _) = call(
+        &d,
+        &p,
+        "POST",
+        "/api/recipient-maps",
+        json!({ "original": "old@x.org", "target": "dana@x.org" }),
+    )
+    .await;
+    assert_eq!(s, 200);
+
+    // Everyone makes temporary aliases for themselves.
+    let b = client();
+    login(&b, &p, "bob@x.org", "long password 1").await;
+    let (s, t) = call(
+        &b,
+        &p,
+        "POST",
+        "/api/me/temporary-aliases",
+        json!({ "days": 7, "note": "a shop" }),
+    )
+    .await;
+    assert_eq!(s, 200, "{t}");
+    let address = t["address"].as_str().unwrap().to_owned();
+    assert!(address.ends_with("@x.org"));
+    assert_eq!(p.store.owner_of(&address).unwrap(), Some(p.bob));
+    let (s, _) = call(
+        &b,
+        &p,
+        "POST",
+        "/api/me/temporary-aliases",
+        json!({ "days": 999 }),
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (_, l) = call(&b, &p, "GET", "/api/me/temporary-aliases", json!(null)).await;
+    assert_eq!(l["aliases"].as_array().unwrap().len(), 1);
+    let (s, _) = call(
+        &b,
+        &p,
+        "DELETE",
+        &format!("/api/me/temporary-aliases/{address}"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(p.store.owner_of(&address).unwrap(), None);
+    let (s, _) = call(&b, &p, "GET", "/api/bcc-maps", json!(null)).await;
+    assert_eq!(s, 403);
+}

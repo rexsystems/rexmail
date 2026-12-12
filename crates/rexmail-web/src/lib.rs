@@ -17,6 +17,7 @@
 //! - Pages get a strict Content-Security-Policy, no framing, HSTS and no
 //!   referrer.
 
+mod addressing;
 mod admin;
 mod assets;
 mod auth;
@@ -235,6 +236,14 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/me/sieve/{name}/rename", post(rules::rename_script))
         .route("/me/tls", get(tls::get_mine).put(tls::set_mine))
         .route("/me/usage", get(limits::my_usage))
+        .route(
+            "/me/temporary-aliases",
+            get(addressing::my_temporary_aliases).post(addressing::add_temporary_alias),
+        )
+        .route(
+            "/me/temporary-aliases/{address}",
+            delete(addressing::delete_temporary_alias),
+        )
         .route("/limits", get(limits::overview))
         .route("/limits/defaults", put(limits::set_defaults))
         .route("/domains/{name}/limits", put(limits::set_domain))
@@ -298,6 +307,40 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/accounts/{id}/reset-2fa", post(admin::reset_2fa))
         .route("/aliases", get(admin::aliases).post(admin::add_alias))
         .route("/aliases/{address}", delete(admin::delete_alias))
+        .route(
+            "/domains/{name}/options",
+            get(addressing::get_options).put(addressing::set_options),
+        )
+        .route(
+            "/alias-domains",
+            get(addressing::alias_domains).post(addressing::add_alias_domain),
+        )
+        .route(
+            "/alias-domains/{name}",
+            delete(addressing::delete_alias_domain),
+        )
+        .route(
+            "/send-as",
+            get(addressing::send_as)
+                .post(addressing::grant_send_as)
+                .delete(addressing::revoke_send_as),
+        )
+        .route(
+            "/bcc-maps",
+            get(addressing::bcc_maps).post(addressing::add_bcc_map),
+        )
+        .route(
+            "/bcc-maps/{id}",
+            patch(addressing::update_bcc_map).delete(addressing::delete_bcc_map),
+        )
+        .route(
+            "/recipient-maps",
+            get(addressing::recipient_maps).post(addressing::add_recipient_map),
+        )
+        .route(
+            "/recipient-maps/{original}",
+            delete(addressing::delete_recipient_map),
+        )
         .route("/audit", get(admin::audit))
         .route("/mail/identities", get(mail::get_identities))
         .route(

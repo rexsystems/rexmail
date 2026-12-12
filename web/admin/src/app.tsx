@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { setUnauthorizedHandler } from "@/lib/api";
 import { useMe } from "@/lib/session";
 import { AccountsPage } from "@/pages/accounts";
+import { AddressesPage } from "@/pages/addresses";
 import { AliasesPage } from "@/pages/aliases";
 import { ApiKeysPage } from "@/pages/api-keys";
 import { AuditPage } from "@/pages/audit";
@@ -30,6 +31,7 @@ import { LimitsPage } from "@/pages/limits";
 import { ForwardingPage } from "@/pages/forwarding";
 import { ResourcesPage } from "@/pages/resources";
 import { TlsPage } from "@/pages/tls";
+import { TemporaryAddressesPage } from "@/pages/temporary-addresses";
 import { SecurityPage } from "@/pages/security";
 import { QuarantinePage, SpamAdminPage, SpamPage } from "@/pages/spam";
 
@@ -102,6 +104,7 @@ export function App() {
             <Route path="domains/:name" element={<DomainDnsPage />} />
             <Route path="accounts" element={<AccountsPage />} />
             <Route path="aliases" element={<AliasesPage />} />
+            <Route path="addresses" element={<AddressesPage />} />
             <Route path="resources" element={<ResourcesPage />} />
             <Route path="limits" element={<LimitsPage />} />
           </>
@@ -114,6 +117,10 @@ export function App() {
         <Route path="calendars" element={<CalendarsPage />} />
         <Route path="import" element={<MailImportPage />} />
         <Route path="filters" element={<FiltersPage />} />
+        <Route
+          path="temporary-addresses"
+          element={<TemporaryAddressesPage />}
+        />
         <Route path="spam" element={<SpamPage />} />
         <Route path="quarantine" element={<QuarantinePage />} />
         <Route path="*" element={<Navigate to={home} replace />} />
