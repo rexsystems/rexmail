@@ -30,6 +30,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Set up a new mail server step by step: checks, config, first
+    /// account, DKIM keys and DNS records.
+    Setup(rexmail_setup::SetupArgs),
     /// Run the mail server.
     Serve,
     /// Check that the config file is valid.
@@ -101,12 +104,16 @@ async fn main() {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    if let Command::Setup(args) = cli.command {
+        return rexmail_setup::run(args, &cli.config).await;
+    }
     let config = Config::load(&cli.config)?;
     match cli.command {
         Command::CheckConfig => {
             println!("{} is valid", cli.config.display());
             Ok(())
         }
+        Command::Setup(_) => unreachable!("handled above"),
         Command::Serve => serve(config).await,
         Command::Domain(cmd) => {
             let store = Store::open(&config.server.data_dir)?;
@@ -188,11 +195,10 @@ fn get_password(from_stdin: bool) -> Result<(String, bool)> {
         }
         Ok((pw, false))
     } else {
-        Ok((generate_password()?, true))
+        Ok((rexmail_auth::generate_password()?, true))
     }
 }
 
-/// 24 characters from a 62-letter alphabet, about 142 bits of randomness.
 /// Makes the domain's DKIM keys if needed and prints its DNS records.
 fn print_dns(store: &Store, config: &Config, domain: &str) -> Result<()> {
     let keys = rexmail_mailauth::ensure_keys(store, domain, rexmail_store::now())?;
@@ -218,23 +224,6 @@ fn print_dns(store: &Store, config: &Config, domain: &str) -> Result<()> {
         config.server.hostname
     );
     Ok(())
-}
-
-fn generate_password() -> Result<String> {
-    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_";
-    let mut out = String::with_capacity(24);
-    while out.len() < 24 {
-        let mut b = [0u8; 32];
-        getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
-        for x in b {
-            // Rejection sampling keeps every letter equally likely.
-            let limit = 256 - (256 % ALPHABET.len());
-            if (x as usize) < limit && out.len() < 24 {
-                out.push(ALPHABET[x as usize % ALPHABET.len()] as char);
-            }
-        }
-    }
-    Ok(out)
 }
 
 async fn serve(config: Config) -> Result<()> {
@@ -343,16 +332,5 @@ async fn serve(config: Config) -> Result<()> {
             info!("shutting down");
             Ok(())
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn generated_passwords_are_long_and_different() {
-        let a = super::generate_password().unwrap();
-        let b = super::generate_password().unwrap();
-        assert_eq!(a.len(), 24);
-        assert_ne!(a, b);
     }
 }

@@ -1,0 +1,402 @@
+//! Working out which DNS changes a domain needs, by comparing the records
+//! rexmail wants with the ones that already exist.
+//!
+//! The rule is simple: never silently remove or change something somebody
+//! else set up. Adding a record, fixing our own record, or adding `mx` to an
+//! SPF record goes ahead; anything that would replace a record pointing
+//! elsewhere is marked so the owner confirms it first.
+
+use crate::records::{Record, merge_spf};
+use rexmail_store::DkimKeyRecord;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    /// Already right.
+    Keep,
+    /// Add a new record.
+    Create,
+    /// Change an existing record (or several) into the new one.
+    Update,
+}
+
+#[derive(Debug, Clone)]
+pub struct Change {
+    pub kind: ChangeKind,
+    /// The record as it should be.
+    pub new: Record,
+    /// Existing records this change rewrites or removes. The first one is
+    /// rewritten in place when it has the same type; the rest are removed.
+    pub old: Vec<Record>,
+    /// One line on why, for the owner.
+    pub why: String,
+    /// True when the change replaces something set up by somebody else,
+    /// so the owner has to say yes to it on its own.
+    pub needs_confirmation: bool,
+}
+
+impl Change {
+    fn keep(new: Record, why: impl Into<String>) -> Self {
+        Change {
+            kind: ChangeKind::Keep,
+            new,
+            old: Vec::new(),
+            why: why.into(),
+            needs_confirmation: false,
+        }
+    }
+
+    fn create(new: Record, why: impl Into<String>) -> Self {
+        Change {
+            kind: ChangeKind::Create,
+            new,
+            old: Vec::new(),
+            why: why.into(),
+            needs_confirmation: false,
+        }
+    }
+
+    fn update(new: Record, old: Vec<Record>, why: impl Into<String>, confirm: bool) -> Self {
+        Change {
+            kind: ChangeKind::Update,
+            new,
+            old,
+            why: why.into(),
+            needs_confirmation: confirm,
+        }
+    }
+}
+
+/// What the wizard wants to publish.
+pub struct Wanted<'a> {
+    pub domain: &'a str,
+    pub hostname: &'a str,
+    pub keys: &'a [DkimKeyRecord],
+    /// Where DMARC reports go, usually the admin address.
+    pub dmarc_reports: Option<&'a str>,
+    pub ipv4: Option<Ipv4Addr>,
+    pub ipv6: Option<Ipv6Addr>,
+}
+
+/// The records the domain needs, in the order they are shown.
+pub fn wanted_records(w: &Wanted<'_>) -> Vec<Record> {
+    let mut out = Vec::new();
+    if let Some(ip) = w.ipv4 {
+        out.push(Record::new("A", w.hostname, &ip.to_string()));
+    }
+    if let Some(ip) = w.ipv6 {
+        out.push(Record::new("AAAA", w.hostname, &ip.to_string()));
+    }
+    for r in rexmail_mailauth::recommended_records(w.domain, w.hostname, w.keys) {
+        let mut rec = Record::new(r.kind, &r.name, &r.value);
+        if let Some(p) = r.priority {
+            rec = rec.with_priority(p);
+        }
+        if rec.is_dmarc()
+            && let Some(addr) = w.dmarc_reports
+        {
+            rec.content = format!("{}; rua=mailto:{addr}", rec.content);
+        }
+        out.push(rec);
+    }
+    out
+}
+
+/// Compares what we want with what exists and returns one change per
+/// wanted record.
+pub fn plan(wanted: &[Record], existing: &[Record]) -> Vec<Change> {
+    wanted.iter().map(|w| plan_one(w, existing)).collect()
+}
+
+fn plan_one(want: &Record, existing: &[Record]) -> Change {
+    let here: Vec<&Record> = existing.iter().filter(|r| r.name == want.name).collect();
+    let of_kind = |k: &str| -> Vec<Record> {
+        here.iter()
+            .filter(|r| r.kind == k)
+            .map(|r| (*r).clone())
+            .collect()
+    };
+    match want.kind.as_str() {
+        "MX" => {
+            let mx = of_kind("MX");
+            if mx.iter().any(|r| r.same_value(want)) {
+                let others: Vec<_> = mx.iter().filter(|r| !r.same_value(want)).collect();
+                if others.is_empty() {
+                    Change::keep(want.clone(), "already points here")
+                } else {
+                    let names: Vec<_> = others.iter().map(|r| r.content.as_str()).collect();
+                    Change::keep(
+                        want.clone(),
+                        format!(
+                            "already points here; {} also receive mail",
+                            names.join(", ")
+                        ),
+                    )
+                }
+            } else if mx.is_empty() {
+                Change::create(want.clone(), "sends the domain's mail to this server")
+            } else {
+                let names: Vec<_> = mx.iter().map(|r| r.content.as_str()).collect();
+                Change::update(
+                    want.clone(),
+                    mx.clone(),
+                    format!(
+                        "mail for the domain now goes to {}; this moves it here",
+                        names.join(", ")
+                    ),
+                    true,
+                )
+            }
+        }
+        "A" | "AAAA" => {
+            let cname = of_kind("CNAME");
+            let same = of_kind(&want.kind);
+            if !cname.is_empty() {
+                let mut old = cname;
+                old.extend(same);
+                return Change::update(
+                    want.clone(),
+                    old,
+                    format!("{} is an alias for another name now", want.name),
+                    true,
+                );
+            }
+            let matching = same.iter().find(|r| r.same_value(want));
+            let others: Vec<Record> = same
+                .iter()
+                .filter(|r| !r.same_value(want))
+                .cloned()
+                .collect();
+            match matching {
+                Some(m) if others.is_empty() => {
+                    if m.proxied == Some(true) {
+                        Change::update(
+                            want.clone(),
+                            vec![m.clone()],
+                            "turn off the Cloudflare proxy: mail can't pass through it",
+                            false,
+                        )
+                    } else {
+                        Change::keep(want.clone(), "already points at this server")
+                    }
+                }
+                _ if same.is_empty() => {
+                    Change::create(want.clone(), "points the mail server name at this machine")
+                }
+                _ => {
+                    let ips: Vec<_> = others.iter().map(|r| r.content.as_str()).collect();
+                    let mut old = Vec::new();
+                    old.extend(matching.cloned());
+                    old.extend(others.iter().cloned());
+                    Change::update(
+                        want.clone(),
+                        old,
+                        format!("{} points at {} now", want.name, ips.join(", ")),
+                        true,
+                    )
+                }
+            }
+        }
+        "TXT" if want.is_spf() => {
+            let spf: Vec<Record> = of_kind("TXT").into_iter().filter(Record::is_spf).collect();
+            match spf.len() {
+                0 => Change::create(want.clone(), "lets only this server send for the domain"),
+                1 => match merge_spf(&spf[0].content) {
+                    None => {
+                        Change::keep(spf[0].clone(), "your SPF record already covers this server")
+                    }
+                    Some(merged) => {
+                        let mut new = want.clone();
+                        new.content = merged;
+                        Change::update(
+                            new,
+                            spf,
+                            "adds this server to your SPF record and keeps the rest",
+                            false,
+                        )
+                    }
+                },
+                _ => {
+                    let mut new = want.clone();
+                    new.content =
+                        merge_spf(&spf[0].content).unwrap_or_else(|| spf[0].content.clone());
+                    Change::update(
+                        new,
+                        spf,
+                        "the domain has several SPF records, so SPF fails everywhere; this keeps one",
+                        true,
+                    )
+                }
+            }
+        }
+        "TXT" if want.is_dmarc() => {
+            let dmarc: Vec<Record> = of_kind("TXT")
+                .into_iter()
+                .filter(Record::is_dmarc)
+                .collect();
+            match dmarc.first() {
+                None => Change::create(
+                    want.clone(),
+                    "tells other servers what to do with mail that fails the checks",
+                ),
+                Some(d) => Change::keep(d.clone(), "keeps your DMARC policy as it is"),
+            }
+        }
+        "TXT" => {
+            let txt = of_kind("TXT");
+            if txt.iter().any(|r| r.same_value(want)) {
+                Change::keep(want.clone(), "DKIM key already published")
+            } else {
+                let dkim: Vec<Record> = txt
+                    .into_iter()
+                    .filter(|r| r.content.to_ascii_lowercase().starts_with("v=dkim1"))
+                    .collect();
+                if dkim.is_empty() {
+                    Change::create(
+                        want.clone(),
+                        "publishes the key other servers check signatures with",
+                    )
+                } else {
+                    Change::update(
+                        want.clone(),
+                        dkim,
+                        "a different DKIM key is published under this name",
+                        true,
+                    )
+                }
+            }
+        }
+        _ => Change::create(want.clone(), ""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mx(name: &str, host: &str, p: u16) -> Record {
+        Record::new("MX", name, host).with_priority(p)
+    }
+
+    fn with_id(mut r: Record, id: &str) -> Record {
+        r.id = Some(id.into());
+        r
+    }
+
+    #[test]
+    fn empty_zone_creates_everything() {
+        let wanted = vec![
+            Record::new("A", "mail.x.org", "203.0.113.5"),
+            mx("x.org", "mail.x.org", 10),
+            Record::new("TXT", "x.org", "v=spf1 mx -all"),
+            Record::new("TXT", "_dmarc.x.org", "v=DMARC1; p=none"),
+            Record::new("TXT", "rsa202612._domainkey.x.org", "v=DKIM1; k=rsa; p=AAA"),
+        ];
+        let p = plan(&wanted, &[]);
+        assert!(
+            p.iter()
+                .all(|c| c.kind == ChangeKind::Create && !c.needs_confirmation)
+        );
+    }
+
+    #[test]
+    fn existing_mx_elsewhere_needs_a_yes() {
+        let existing = vec![with_id(mx("x.org", "mx.other-host.net", 10), "r1")];
+        let c = plan_one(&mx("x.org", "mail.x.org", 10), &existing);
+        assert_eq!(c.kind, ChangeKind::Update);
+        assert!(c.needs_confirmation);
+        assert_eq!(c.old.len(), 1);
+        assert!(c.why.contains("mx.other-host.net"));
+    }
+
+    #[test]
+    fn matching_records_are_kept() {
+        let existing = vec![
+            mx("x.org", "MAIL.x.org.", 10),
+            Record::new("A", "mail.x.org", "203.0.113.5"),
+            Record::new(
+                "TXT",
+                "k._domainkey.x.org",
+                "\"v=DKIM1; k=rsa; \" \"p=AAA\"",
+            ),
+        ];
+        for want in [
+            mx("x.org", "mail.x.org", 10),
+            Record::new("A", "mail.x.org", "203.0.113.5"),
+            Record::new("TXT", "k._domainkey.x.org", "v=DKIM1; k=rsa; p=AAA"),
+        ] {
+            assert_eq!(plan_one(&want, &existing).kind, ChangeKind::Keep, "{want}");
+        }
+    }
+
+    #[test]
+    fn proxied_address_is_fixed_without_asking() {
+        let mut a = with_id(Record::new("A", "mail.x.org", "203.0.113.5"), "r1");
+        a.proxied = Some(true);
+        let c = plan_one(&Record::new("A", "mail.x.org", "203.0.113.5"), &[a]);
+        assert_eq!(c.kind, ChangeKind::Update);
+        assert!(!c.needs_confirmation);
+    }
+
+    #[test]
+    fn address_elsewhere_or_alias_needs_a_yes() {
+        let want = Record::new("A", "mail.x.org", "203.0.113.5");
+        let c = plan_one(&want, &[Record::new("A", "mail.x.org", "198.51.100.1")]);
+        assert!(c.needs_confirmation && c.kind == ChangeKind::Update);
+        let c = plan_one(
+            &want,
+            &[Record::new("CNAME", "mail.x.org", "ghs.example.net")],
+        );
+        assert!(c.needs_confirmation && c.old[0].kind == "CNAME");
+    }
+
+    #[test]
+    fn spf_is_merged_never_doubled() {
+        let want = Record::new("TXT", "x.org", "v=spf1 mx -all");
+        let google = Record::new("TXT", "x.org", "v=spf1 include:_spf.google.com ~all");
+        let other = Record::new("TXT", "x.org", "google-site-verification=abc");
+        let c = plan_one(&want, &[google.clone(), other]);
+        assert_eq!(c.kind, ChangeKind::Update);
+        assert!(!c.needs_confirmation);
+        assert_eq!(c.new.content, "v=spf1 mx include:_spf.google.com ~all");
+        assert_eq!(c.old, vec![google.clone()]);
+
+        let two = vec![google, Record::new("TXT", "x.org", "v=spf1 a -all")];
+        let c = plan_one(&want, &two);
+        assert!(c.needs_confirmation);
+        assert_eq!(c.old.len(), 2);
+    }
+
+    #[test]
+    fn existing_dmarc_is_respected() {
+        let want = Record::new("TXT", "_dmarc.x.org", "v=DMARC1; p=none");
+        let mine = Record::new("TXT", "_dmarc.x.org", "v=DMARC1; p=reject");
+        let c = plan_one(&want, std::slice::from_ref(&mine));
+        assert_eq!(c.kind, ChangeKind::Keep);
+        assert_eq!(c.new, mine);
+    }
+
+    #[test]
+    fn wanted_records_include_addresses_and_reports() {
+        let keys = vec![
+            rexmail_mailauth::generate_key(
+                "x.org",
+                rexmail_mailauth::Algorithm::Ed25519,
+                1_797_000_000,
+            )
+            .unwrap(),
+        ];
+        let recs = wanted_records(&Wanted {
+            domain: "x.org",
+            hostname: "mail.x.org",
+            keys: &keys,
+            dmarc_reports: Some("admin@x.org"),
+            ipv4: Some(Ipv4Addr::new(203, 0, 113, 5)),
+            ipv6: Some("2001:db8::5".parse().unwrap()),
+        });
+        let kinds: Vec<_> = recs.iter().map(|r| r.kind.as_str()).collect();
+        assert_eq!(kinds, ["A", "AAAA", "MX", "TXT", "TXT", "TXT"]);
+        let dmarc = recs.iter().find(|r| r.is_dmarc()).unwrap();
+        assert!(dmarc.content.ends_with("rua=mailto:admin@x.org"));
+    }
+}

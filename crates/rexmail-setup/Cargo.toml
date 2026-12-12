@@ -1,0 +1,30 @@
+[package]
+name = "rexmail-setup"
+description = "The rexmail setup wizard: checks, DNS records and first account"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
+rexmail-config = { version = "0.1.0", path = "../rexmail-config" }
+rexmail-mailauth = { version = "0.1.0", path = "../rexmail-mailauth" }
+rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
+hickory-resolver = "0.26"
+anyhow = "1.0.105"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+dialoguer = "0.12.1"
+tokio = { version = "1.54.2", features = ["full"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
+console = "0.16.8"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

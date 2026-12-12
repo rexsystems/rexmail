@@ -13,8 +13,8 @@ Existing all-in-one mail servers are either many containers glued together
 (Postfix, Dovecot, Rspamd, a database, a web server…) or have a huge number of
 options. rexmail aims for:
 
-- **5-minute setup:** one command, a few questions; DNS records, DKIM,
-  certificates and client autoconfiguration done for you (in progress).
+- **5-minute setup:** one command, a few questions; server checks, DKIM and
+  DNS records done for you (certificates and client autoconfiguration next).
 - **Secure by default:** TLS 1.2+ only, no login without TLS, Argon2id
   passwords, per-IP brute-force blocking, no `unsafe` code in the project.
 - **Small and fast:** a single async Rust process; target is a 1 GB VPS.
@@ -29,14 +29,28 @@ options. rexmail aims for:
 | Outbound delivery | ✅ MX lookup (null MX, implicit MX), opportunistic STARTTLS, retries for 5 days, bounces |
 | IMAP (143 / 993) | ✅ IMAP4rev1 with STARTTLS and implicit TLS, LOGIN / AUTHENTICATE PLAIN (TLS only), folders with special-use, FETCH (envelope, body structure, sections), SEARCH, STORE, COPY, MOVE, UIDPLUS, IDLE, LITERAL+ |
 | Storage | ✅ SQLite metadata + deduplicated, zstd-compressed message files |
-| Setup wizard and automatic DNS | 🚧 planned |
+| Setup wizard | ✅ `rexmail setup`: checks the server (ports, outgoing port 25, clock, reverse DNS, spam blocklists), writes the config, makes the first account and DKIM keys, sets the DNS records through the Cloudflare API (shows every change first, merges SPF, never replaces a record pointing elsewhere without asking) or lists them for other providers; 🚧 automatic certificates |
 | SPF / DKIM / DMARC | ✅ DKIM signing (RSA-2048 and Ed25519 per domain), DNS records shown by `domain add` / `domain dns`; 🚧 checks on incoming mail |
 | Web panel, webmail, JMAP | later phases |
 
-## Quick start (development)
+## Quick start
 
 ```sh
 cargo build --release
+sudo ./target/release/rexmail setup     # asks for the domain, does the rest
+sudo ./target/release/rexmail serve
+```
+
+The setup works without questions too, for scripts:
+
+```sh
+REXMAIL_CLOUDFLARE_TOKEN=... rexmail setup --non-interactive --yes \
+    --domain example.com --admin you@example.com
+```
+
+### By hand
+
+```sh
 cp rexmail.example.toml rexmail.toml   # set server.hostname, data_dir, ports
 ./target/release/rexmail -c rexmail.toml domain add example.com     # prints the DNS records to publish
 ./target/release/rexmail -c rexmail.toml user add you@example.com   # prints a generated password
@@ -50,7 +64,8 @@ good for testing.
 
 ```sh
 docker build -t rexmail .
-docker run --network host -v rexmail:/data rexmail serve
+docker run -it --network host -v rexmail:/data rexmail setup
+docker run -d --network host -v rexmail:/data rexmail serve
 ```
 
 The image runs as a non-root user; to bind ports below 1024 give it
@@ -60,7 +75,8 @@ The image runs as a non-root user; to bind ports below 1024 give it
 
 | Crate | What it does |
 | --- | --- |
-| `rexmail` | The binary: `serve`, `domain`, `user`, `alias` commands |
+| `rexmail` | The binary: `setup`, `serve`, `domain`, `user`, `alias` commands |
+| `rexmail-setup` | The setup wizard: server checks, DNS plan, Cloudflare API |
 | `rexmail-config` | The TOML config with safe defaults |
 | `rexmail-store` | Accounts, mailboxes, messages, queue (SQLite + blob files) |
 | `rexmail-auth` | Argon2id, SASL decoding, login rate limiting |

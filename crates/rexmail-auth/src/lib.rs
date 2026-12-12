@@ -17,6 +17,8 @@ pub enum AuthError {
     Hash(String),
     #[error("password must be at least {MIN_PASSWORD_LEN} characters")]
     TooShort,
+    #[error("no randomness available: {0}")]
+    Random(String),
 }
 
 pub const MIN_PASSWORD_LEN: usize = 10;
@@ -33,6 +35,25 @@ pub fn hash_password(password: &str) -> Result<String, AuthError> {
 }
 
 /// Checks a password against a stored PHC hash.
+/// A new random password: 24 characters from a 59-letter alphabet without
+/// look-alikes (no 0/O, 1/l/I), about 141 bits of randomness.
+pub fn generate_password() -> Result<String, AuthError> {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_";
+    // Rejection sampling keeps every letter equally likely.
+    let limit = 256 - (256 % ALPHABET.len());
+    let mut out = String::with_capacity(24);
+    while out.len() < 24 {
+        let mut b = [0u8; 32];
+        getrandom::fill(&mut b).map_err(|e| AuthError::Random(e.to_string()))?;
+        for x in b {
+            if (x as usize) < limit && out.len() < 24 {
+                out.push(ALPHABET[x as usize % ALPHABET.len()] as char);
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub fn verify_password(password: &str, hash: &str) -> bool {
     match PasswordHash::new(hash) {
         Ok(parsed) => Argon2::default()
@@ -126,6 +147,15 @@ impl RateLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_passwords_are_long_and_different() {
+        let a = super::generate_password().unwrap();
+        let b = super::generate_password().unwrap();
+        assert_eq!(a.len(), 24);
+        assert_ne!(a, b);
+        assert!(a.len() >= super::MIN_PASSWORD_LEN);
+    }
 
     #[test]
     fn hash_and_verify() {

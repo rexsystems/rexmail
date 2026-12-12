@@ -1,0 +1,225 @@
+//! DNS records as the wizard sees them, and the small text rules for them.
+
+use std::fmt;
+
+/// A DNS record, either one we want or one that already exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    /// The provider's id for an existing record.
+    pub id: Option<String>,
+    /// `A`, `AAAA`, `CNAME`, `MX` or `TXT`.
+    pub kind: String,
+    /// Full name without the trailing dot, in lower case.
+    pub name: String,
+    /// For TXT records: the text with quotes and splits removed.
+    pub content: String,
+    pub priority: Option<u16>,
+    /// Cloudflare only: whether traffic goes through its proxy. Mail
+    /// records must never be proxied.
+    pub proxied: Option<bool>,
+}
+
+impl Record {
+    pub fn new(kind: &str, name: &str, content: &str) -> Self {
+        Record {
+            id: None,
+            kind: kind.to_uppercase(),
+            name: normalize_name(name),
+            content: if kind.eq_ignore_ascii_case("TXT") {
+                unquote_txt(content)
+            } else {
+                normalize_name(content)
+            },
+            priority: None,
+            proxied: None,
+        }
+    }
+
+    pub fn with_priority(mut self, priority: u16) -> Self {
+        self.priority = Some(priority);
+        self
+    }
+
+    /// Same kind, name and value. The provider id and proxy flag don't count.
+    pub fn same_value(&self, other: &Record) -> bool {
+        self.kind == other.kind
+            && self.name == other.name
+            && self.priority.unwrap_or(0) == other.priority.unwrap_or(0)
+            && if self.kind == "TXT" {
+                self.content == other.content
+            } else {
+                self.content.eq_ignore_ascii_case(&other.content)
+            }
+    }
+
+    pub fn is_spf(&self) -> bool {
+        self.kind == "TXT" && starts_with_tag(&self.content, "v=spf1")
+    }
+
+    pub fn is_dmarc(&self) -> bool {
+        self.kind == "TXT" && starts_with_tag(&self.content, "v=DMARC1")
+    }
+
+    /// The value as it goes to the provider: TXT text is quoted and split
+    /// into strings of at most 255 bytes, as DNS requires.
+    pub fn wire_content(&self) -> String {
+        if self.kind == "TXT" {
+            quote_txt(&self.content)
+        } else {
+            self.content.clone()
+        }
+    }
+}
+
+impl fmt::Display for Record {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:<5} {}  ", self.kind, self.name)?;
+        if let Some(p) = self.priority {
+            write!(f, "{p} ")?;
+        }
+        if self.kind == "TXT" {
+            // Keys are long and nobody reads them; everything else is shown.
+            let max = if self.content.starts_with("v=DKIM1") {
+                48
+            } else {
+                90
+            };
+            write!(f, "\"{}\"", shorten(&self.content, max))
+        } else {
+            f.write_str(&self.content)
+        }
+    }
+}
+
+fn shorten(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_owned()
+    } else {
+        let head: String = s.chars().take(max - 3).collect();
+        format!("{head}...")
+    }
+}
+
+fn starts_with_tag(content: &str, tag: &str) -> bool {
+    let first = content.split([' ', ';']).next().unwrap_or("");
+    first.eq_ignore_ascii_case(tag)
+}
+
+pub fn normalize_name(name: &str) -> String {
+    name.trim().trim_end_matches('.').to_lowercase()
+}
+
+/// Turns `"abc" "def"` (or plain `abc`) into `abcdef`.
+pub fn unquote_txt(s: &str) -> String {
+    let s = s.trim();
+    if !s.starts_with('"') {
+        return s.to_owned();
+    }
+    let mut out = String::new();
+    let mut chars = s.chars();
+    let mut inside = false;
+    while let Some(c) = chars.next() {
+        match (inside, c) {
+            (false, '"') => inside = true,
+            (true, '"') => inside = false,
+            (true, '\\') => {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            }
+            (true, c) => out.push(c),
+            (false, _) => {}
+        }
+    }
+    out
+}
+
+/// Turns text into one or more quoted strings of at most 255 bytes.
+pub fn quote_txt(s: &str) -> String {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    for c in s.chars() {
+        let esc = matches!(c, '"' | '\\');
+        if cur.len() + c.len_utf8() > 255 {
+            parts.push(std::mem::take(&mut cur));
+        }
+        if esc {
+            // The backslash is not part of the stored text, so it does not
+            // count toward the 255.
+            cur.push('\\');
+        }
+        cur.push(c);
+    }
+    parts.push(cur);
+    parts
+        .iter()
+        .map(|p| format!("\"{p}\""))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Adds the `mx` mechanism to an SPF record unless it is already there.
+/// Everything else, including the `all` rule the owner chose, stays as it
+/// was. Returns `None` when nothing needs to change.
+pub fn merge_spf(existing: &str) -> Option<String> {
+    let terms: Vec<&str> = existing.split_whitespace().collect();
+    // `mx` and `mx/24` cover this domain's own MX hosts; `mx:other.org`
+    // covers another domain's, so it doesn't count.
+    let has_mx = terms.iter().skip(1).any(|t| {
+        let t = t.strip_prefix('+').unwrap_or(t).to_ascii_lowercase();
+        t == "mx" || t.starts_with("mx/")
+    });
+    if has_mx {
+        return None;
+    }
+    let mut out = vec![terms.first().copied().unwrap_or("v=spf1"), "mx"];
+    out.extend(terms.iter().skip(1));
+    Some(out.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn txt_quoting_round_trips() {
+        let long = "p=".to_owned() + &"A".repeat(400);
+        let q = quote_txt(&long);
+        assert!(q.starts_with("\"p=AAA"));
+        assert_eq!(q.matches('"').count(), 4);
+        assert_eq!(unquote_txt(&q), long);
+        assert_eq!(unquote_txt("v=spf1 mx -all"), "v=spf1 mx -all");
+        assert_eq!(unquote_txt(r#""a\"b""#), "a\"b");
+        assert_eq!(unquote_txt(&quote_txt("a\"b\\c")), "a\"b\\c");
+        for part in q.split("\" \"") {
+            assert!(part.trim_matches('"').len() <= 255);
+        }
+    }
+
+    #[test]
+    fn spf_merge_keeps_what_was_there() {
+        assert_eq!(merge_spf("v=spf1 mx -all"), None);
+        assert_eq!(merge_spf("v=spf1 +mx ~all"), None);
+        assert_eq!(
+            merge_spf("v=spf1 include:_spf.google.com ~all").as_deref(),
+            Some("v=spf1 mx include:_spf.google.com ~all")
+        );
+        assert_eq!(merge_spf("v=spf1").as_deref(), Some("v=spf1 mx"));
+    }
+
+    #[test]
+    fn recognizes_spf_and_dmarc() {
+        assert!(Record::new("TXT", "x.org", "\"v=spf1 -all\"").is_spf());
+        assert!(!Record::new("TXT", "x.org", "v=spf10").is_spf());
+        assert!(Record::new("TXT", "_dmarc.x.org", "v=DMARC1;p=none").is_dmarc());
+        assert!(Record::new("TXT", "_dmarc.x.org", "V=dmarc1; p=none").is_dmarc());
+    }
+
+    #[test]
+    fn values_compare_without_case_or_dots() {
+        let a = Record::new("MX", "Example.org.", "Mail.Example.org.").with_priority(10);
+        let b = Record::new("MX", "example.org", "mail.example.org").with_priority(10);
+        assert!(a.same_value(&b));
+        assert!(!a.same_value(&b.clone().with_priority(20)));
+    }
+}

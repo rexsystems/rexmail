@@ -17,7 +17,9 @@ reach. Status: ✅ done, 🚧 planned.
 | Path traversal through stored ids | Blob ids are validated hex digests ✅ |
 | Our server used to reach internal services | Outbound delivery refuses loopback, private and link-local addresses from DNS ✅ |
 | Compromised account used for spam | Sending rate limits and alerts 🚧 |
-| Forged mail in our name | Outgoing mail is DKIM-signed with the From domain ✅; suggested SPF `-all` and DMARC `p=quarantine` records ✅; checking SPF/DKIM/DMARC on incoming mail 🚧 |
+| Forged mail in our name | Outgoing mail is DKIM-signed with the From domain ✅; suggested SPF `-all` and DMARC records ✅ (DMARC starts at `p=none` with reports to the admin, to raise to `quarantine` once the reports are clean); checking SPF/DKIM/DMARC on incoming mail 🚧 |
 | Theft of DKIM private keys | Keys live only in the data directory's database, never in logs or debug output ✅; data directory permissions and key rotation command 🚧 |
+| Leak of the DNS API token used by setup | The wizard asks for a token limited to one zone's DNS, reads it without echo (or from an environment variable), keeps it only in memory, and never prints it, even in errors ✅ |
+| Setup breaking a domain's existing mail or web | Every DNS change is shown before it is made; SPF is merged, never doubled; an existing DMARC policy is kept; records pointing elsewhere (MX, A, CNAME, another DKIM key) are replaced only on a separate yes or `--replace-existing` ✅ |
 | Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
 | Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |

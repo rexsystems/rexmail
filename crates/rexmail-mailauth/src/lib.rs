@@ -193,7 +193,9 @@ pub fn recommended_records(domain: &str, hostname: &str, keys: &[DkimKeyRecord])
         kind: "TXT",
         name: format!("_dmarc.{domain}"),
         // Strict alignment: rexmail always signs with the From domain.
-        value: "v=DMARC1; p=quarantine; adkim=s; aspf=s".into(),
+        // A new domain starts at p=none so nothing is lost while the owner
+        // checks the reports; raise it to p=quarantine once they are clean.
+        value: "v=DMARC1; p=none; adkim=s; aspf=s".into(),
         priority: None,
     });
     out
