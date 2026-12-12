@@ -10,6 +10,7 @@ mod apikeys;
 mod apppass;
 mod blob;
 mod delegation;
+mod forwarding;
 mod jmap;
 mod mail;
 mod quota;
@@ -23,6 +24,7 @@ pub use apikeys::{ApiKey, RelayHost, Scope, api_key_hash, check_networks, ip_in}
 pub use apppass::{AppPassword, Protocol, app_password_hash};
 pub use blob::{BlobId, BlobStore};
 pub use delegation::{Booking, BookingOutcome, Resource, ResourceBooking, ResourceKind};
+pub use forwarding::{ForwardingHost, HostPattern};
 pub use jmap::{ChangeKind, Changes, Upload};
 pub use mail::{ListFilter, ListedMessage, MailboxCounts, Summary};
 pub use quota::{

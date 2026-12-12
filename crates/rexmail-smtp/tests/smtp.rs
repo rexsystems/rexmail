@@ -227,6 +227,50 @@ async fn inbound_checks_senders() {
     assert!(raw.contains("X-Spam-Status: No"), "{raw}");
 }
 
+#[tokio::test]
+async fn forwarding_hosts_skip_the_sender_checks() {
+    let dns = rexmail_filter::testdns::FakeDns::start().await.unwrap();
+    dns.records
+        .txt("example.org", "v=spf1 ip4:192.0.2.1 -all")
+        .txt("_dmarc.example.org", "v=DMARC1; p=reject");
+    let filter = rexmail_filter::Filter::new(
+        dns.authenticator(),
+        rexmail_filter::FilterConfig::new("mail.example.com"),
+    );
+    let e = env_with(Some(Arc::new(filter)));
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let forwarded = "From: boss@example.org\r\nSubject: forwarded\r\n\r\nHi.";
+
+    // Straight from an unknown server, DMARC asks for refusal.
+    let r = send_inbound(addr, "boss@example.org", forwarded).await;
+    assert!(r.starts_with("550 5.7.1"), "{r}");
+
+    // The same message through a forwarding host gets in, still scored.
+    let host = rexmail_store::HostPattern::parse("127.0.0.0/24").unwrap();
+    let fh = e.store.add_forwarding_host(&host, true, "").unwrap();
+    let r = send_inbound(addr, "boss@example.org", forwarded).await;
+    assert!(r.starts_with("250"), "{r}");
+
+    // Without spam scoring, no verdict header is added.
+    e.store.set_forwarding_host(fh.id, false, "").unwrap();
+    let r = send_inbound(addr, "boss@example.org", forwarded).await;
+    assert!(r.starts_with("250"), "{r}");
+
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    let inbox = e.store.mailbox(alice.id, "INBOX").unwrap().unwrap();
+    let msgs = e.store.messages(inbox.id).unwrap();
+    assert_eq!(msgs.len(), 2);
+    let read = |i: usize| String::from_utf8(e.store.read_blob(&msgs[i].blob).unwrap()).unwrap();
+    let (first, second) = (read(0), read(1));
+    assert!(first.contains("X-Spam-Status"), "{first}");
+    assert!(!second.contains("X-Spam-Status"), "{second}");
+    assert!(second.contains("spf=fail"), "{second}");
+}
+
 /// Sends one message on a fresh inbound connection; returns the reply.
 async fn send_inbound(addr: std::net::SocketAddr, from: &str, message: &str) -> String {
     let mut c = Client {

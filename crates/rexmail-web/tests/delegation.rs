@@ -519,3 +519,87 @@ async fn rooms_and_equipment() {
     );
     assert!(p.store.resource(id).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn forwarding_hosts_are_for_server_admins() {
+    let p = start().await;
+    let admin = client();
+    login(&admin, &p, "admin@x.org", "admin password 1").await;
+
+    let (s, h) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/forwarding-hosts",
+        json!({ "host": " 192.0.2.0/24 ", "note": "backup MX", "filter_spam": false }),
+    )
+    .await;
+    assert_eq!(s, 200, "{h}");
+    assert_eq!(h["host"], "192.0.2.0/24");
+    assert_eq!(h["kind"], "address");
+    assert_eq!(h["filter_spam"], false);
+    let id = h["id"].as_i64().unwrap();
+
+    for bad in ["10.0.0.0/8", "not a host", "mx.invalid"] {
+        let (s, v) = call(
+            &admin,
+            &p,
+            "POST",
+            "/api/forwarding-hosts",
+            json!({ "host": bad }),
+        )
+        .await;
+        assert_eq!(s, 400, "{bad}: {v}");
+    }
+    let (s, _) = call(
+        &admin,
+        &p,
+        "POST",
+        "/api/forwarding-hosts",
+        json!({ "host": "192.0.2.0/24" }),
+    )
+    .await;
+    assert_eq!(s, 400, "a second copy is refused");
+
+    let (s, h) = call(
+        &admin,
+        &p,
+        "PATCH",
+        &format!("/api/forwarding-hosts/{id}"),
+        json!({ "filter_spam": true, "note": "backup MX" }),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(h["filter_spam"], true);
+
+    // Domain admins and users can't see or change them.
+    p.store
+        .set_managed_domains(p.bob, &["x.org".into()])
+        .unwrap();
+    let bob = client();
+    login(&bob, &p, "bob@x.org", "long password 1").await;
+    let (s, _) = call(&bob, &p, "GET", "/api/forwarding-hosts", json!(null)).await;
+    assert_eq!(s, 403);
+    let (s, _) = call(
+        &bob,
+        &p,
+        "DELETE",
+        &format!("/api/forwarding-hosts/{id}"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(s, 403);
+
+    let (s, _) = call(
+        &admin,
+        &p,
+        "DELETE",
+        &format!("/api/forwarding-hosts/{id}"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let (_, list) = call(&admin, &p, "GET", "/api/forwarding-hosts", json!(null)).await;
+    assert_eq!(list, json!([]));
+    assert!(p.store.forwarding_hosts().unwrap().is_empty());
+}

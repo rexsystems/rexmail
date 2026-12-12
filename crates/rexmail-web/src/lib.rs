@@ -21,6 +21,7 @@ mod admin;
 mod assets;
 mod auth;
 mod error;
+mod forwarding;
 mod jmap;
 mod limits;
 mod mail;
@@ -238,6 +239,14 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/relays", get(admin::relays).post(admin::add_relay))
         .route("/relays/default", put(admin::set_default_relay))
         .route("/relays/{id}", delete(admin::delete_relay))
+        .route(
+            "/forwarding-hosts",
+            get(forwarding::list).post(forwarding::add),
+        )
+        .route(
+            "/forwarding-hosts/{id}",
+            patch(forwarding::update).delete(forwarding::remove),
+        )
         .route("/domains/{name}/relay", put(admin::set_domain_relay))
         .route("/overview", get(admin::overview))
         .route("/domains", get(admin::domains).post(admin::add_domain))

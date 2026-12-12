@@ -11,6 +11,7 @@
 //! into the outbound queue.
 
 mod address;
+mod forwarders;
 
 pub use address::{Path, parse_path};
 
@@ -721,8 +722,13 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
     let body = match (&ctx.filter, account) {
         (Some(filter), None) => {
             let body = filter.strip_forged(&body);
+            let (origin, forwarder) = forwarders::origin_of(&ctx.store, s.peer.ip()).await;
+            if let Some(host) = &forwarder {
+                info!(session, host = %host, "mail from a forwarding host");
+            }
             let verdict = filter
-                .check(
+                .check_from(
+                    origin,
                     s.peer.ip(),
                     s.helo.as_deref().unwrap_or(""),
                     &mail_from,

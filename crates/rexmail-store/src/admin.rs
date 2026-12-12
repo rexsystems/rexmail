@@ -62,6 +62,8 @@ const MIGRATIONS: &[&str] = &[
     crate::quota::MIGRATION,
     // 10: domain admins and resource accounts.
     crate::delegation::MIGRATION,
+    // 11: forwarding hosts.
+    crate::forwarding::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

@@ -75,6 +75,29 @@ pub struct Verdict {
     pub sender: String,
 }
 
+/// Where a message came from, which decides the checks it gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Straight from the sender's own server.
+    Direct,
+    /// From a forwarding host the admin trusts. SPF, DMARC refusals,
+    /// reverse DNS and blocklists judge the forwarder rather than the
+    /// sender, so they are skipped; `score_spam` keeps the rest.
+    Forwarder { score_spam: bool },
+}
+
+/// Rules about the server that handed us the message. A forwarder breaks
+/// these for honest mail, so they don't count for it.
+const SENDING_SERVER_RULES: &[&str] = &[
+    "SPF_FAIL",
+    "SPF_SOFTFAIL",
+    "SPF_NONE",
+    "DMARC_FAIL_REJECT",
+    "DMARC_FAIL_QUARANTINE",
+    "DMARC_FAIL",
+    "NO_REVERSE_DNS",
+];
+
 /// Runs the checks; one per server, shared by all connections.
 pub struct Filter {
     resolver: MessageAuthenticator,
@@ -111,6 +134,20 @@ impl Filter {
 
     /// Checks one message from `ip`, after the DATA command.
     pub async fn check(&self, ip: IpAddr, helo: &str, mail_from: &str, raw: &[u8]) -> Verdict {
+        self.check_from(Origin::Direct, ip, helo, mail_from, raw)
+            .await
+    }
+
+    /// Checks one message that reached us from `origin`.
+    pub async fn check_from(
+        &self,
+        origin: Origin,
+        ip: IpAddr,
+        helo: &str,
+        mail_from: &str,
+        raw: &[u8],
+    ) -> Verdict {
+        let forwarded = origin != Origin::Direct;
         let auth = auth::authenticate(
             &self.resolver,
             &self.config.hostname,
@@ -123,6 +160,7 @@ impl Filter {
         let content = content::read(raw, rexmail_store::now());
         let mut reject = None;
         if self.config.honor_dmarc_reject
+            && !forwarded
             && auth.dmarc == Dmarc::Fail
             && auth.dmarc_policy == DmarcPolicy::Reject
             && !auth.arc_pass
@@ -138,8 +176,12 @@ impl Filter {
             });
         }
 
-        let spam = if self.config.spam {
-            Some(self.score(ip, &auth, &content).await)
+        let score_spam = match origin {
+            Origin::Direct => true,
+            Origin::Forwarder { score_spam } => score_spam,
+        };
+        let spam = if self.config.spam && score_spam {
+            Some(self.score(ip, &auth, &content, forwarded).await)
         } else {
             None
         };
@@ -173,10 +215,20 @@ impl Filter {
         }
     }
 
-    async fn score(&self, ip: IpAddr, auth: &AuthFacts, content: &content::Content) -> Score {
+    async fn score(
+        &self,
+        ip: IpAddr,
+        auth: &AuthFacts,
+        content: &content::Content,
+        forwarded: bool,
+    ) -> Score {
         let mut rules = spam::rules(auth, content);
-        for zone in spam::blocklisted(&self.resolver, ip, &self.config.blocklists).await {
-            rules.push((spam::blocklist_rule(&zone), self.config.blocklist_points));
+        if forwarded {
+            rules.retain(|(name, _)| !SENDING_SERVER_RULES.contains(&name.as_str()));
+        } else {
+            for zone in spam::blocklisted(&self.resolver, ip, &self.config.blocklists).await {
+                rules.push((spam::blocklist_rule(&zone), self.config.blocklist_points));
+            }
         }
         if let Some(store) = &self.store {
             let tokens = content.tokens.clone();

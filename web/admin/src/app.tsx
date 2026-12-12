@@ -24,6 +24,7 @@ import { MailPage } from "@/pages/mail";
 import { OverviewPage } from "@/pages/overview";
 import { RelaysPage } from "@/pages/relays";
 import { LimitsPage } from "@/pages/limits";
+import { ForwardingPage } from "@/pages/forwarding";
 import { ResourcesPage } from "@/pages/resources";
 import { TlsPage } from "@/pages/tls";
 import { SecurityPage } from "@/pages/security";
@@ -85,6 +86,7 @@ export function App() {
           <>
             <Route index element={<OverviewPage />} />
             <Route path="relays" element={<RelaysPage />} />
+            <Route path="forwarding" element={<ForwardingPage />} />
             <Route path="tls" element={<TlsPage />} />
             <Route path="spam/server" element={<SpamAdminPage />} />
             <Route path="audit" element={<AuditPage />} />

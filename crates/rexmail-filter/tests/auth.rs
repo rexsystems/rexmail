@@ -2,7 +2,7 @@
 //! domains only.
 
 use rexmail_filter::{
-    Check, Dmarc, Filter, FilterConfig, Spf,
+    Check, Dmarc, Filter, FilterConfig, Origin, Spf,
     testdns::{FakeDns, Records},
 };
 use rexmail_store::Store;
@@ -161,4 +161,50 @@ fn forged_results_with_our_name_are_removed() {
          Subject: hi\r\n\r\n\
          Authentication-Results: mx.example.net; in the body stays\r\n"
     );
+}
+
+#[tokio::test]
+async fn forwarding_hosts_skip_the_sending_server_checks() {
+    let dns = FakeDns::start().await.unwrap();
+    let (_dir, _st) = publish_example_com(&dns.records);
+    let filter = Filter::new(dns.authenticator(), config());
+    let raw = message("ana@example.com");
+
+    // The same unsigned message that a stranger is refused for passes
+    // through a forwarder, without points for SPF, DMARC or reverse DNS.
+    let v = filter
+        .check_from(
+            Origin::Forwarder { score_spam: true },
+            ip(BAD_IP),
+            "mx2.example.org",
+            "ana@example.com",
+            &raw,
+        )
+        .await;
+    assert_eq!(v.auth.spf, Spf::Fail);
+    assert!(v.reject.is_none(), "{:?}", v.reject);
+    let score = v.spam.expect("still scored");
+    for rule in ["SPF_FAIL", "DMARC_FAIL_REJECT", "NO_REVERSE_DNS"] {
+        assert!(
+            !score.rules.iter().any(|(n, _)| n == rule),
+            "{rule} counted: {:?}",
+            score.rules
+        );
+    }
+    let direct = filter
+        .check(ip(BAD_IP), "mx2.example.org", "ana@example.com", &raw)
+        .await;
+    assert!(direct.reject.is_some());
+
+    let unscored = filter
+        .check_from(
+            Origin::Forwarder { score_spam: false },
+            ip(BAD_IP),
+            "mx2.example.org",
+            "ana@example.com",
+            &raw,
+        )
+        .await;
+    assert!(unscored.spam.is_none());
+    assert!(unscored.reject.is_none());
 }
