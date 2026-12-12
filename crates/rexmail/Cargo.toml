@@ -11,6 +11,7 @@ publish.workspace = true
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 rexmail-acme = { version = "0.1.0", path = "../rexmail-acme" }
+rexmail-backup = { version = "0.1.0", path = "../rexmail-backup" }
 rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
 rexmail-config = { version = "0.1.0", path = "../rexmail-config" }
 rexmail-dav = { version = "0.1.0", path = "../rexmail-dav" }
@@ -23,6 +24,7 @@ rexmail-queue = { version = "0.1.0", path = "../rexmail-queue" }
 rexmail-setup = { version = "0.1.0", path = "../rexmail-setup" }
 rexmail-smtp = { version = "0.1.0", path = "../rexmail-smtp" }
 rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
+rexmail-sync = { version = "0.1.0", path = "../rexmail-sync" }
 rexmail-tls = { version = "0.1.0", path = "../rexmail-tls" }
 rexmail-web = { version = "0.1.0", path = "../rexmail-web" }
 tokio = { version = "1.54.2", features = ["full"] }

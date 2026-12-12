@@ -2951,6 +2951,7 @@ dependencies = [
  "clap",
  "rexmail-acme",
  "rexmail-auth",
+ "rexmail-backup",
  "rexmail-config",
  "rexmail-dav",
  "rexmail-delivery",
@@ -2962,6 +2963,7 @@ dependencies = [
  "rexmail-setup",
  "rexmail-smtp",
  "rexmail-store",
+ "rexmail-sync",
  "rexmail-tls",
  "rexmail-web",
  "tokio",
@@ -3006,6 +3008,32 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "rexmail-backup"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "aws-lc-rs",
+ "axum",
+ "base64 0.23.1",
+ "clap",
+ "hex",
+ "percent-encoding",
+ "reqwest",
+ "rexmail-store",
+ "rexmail-vault",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zeroize",
+ "zstd",
 ]
 
 [[package]]
@@ -3209,6 +3237,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "rexmail-sync"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "clap",
+ "hex",
+ "rexmail-auth",
+ "rexmail-imap",
+ "rexmail-store",
+ "rexmail-tls",
+ "rexmail-vault",
+ "rusqlite",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "webpki-root-certs",
+]
+
+[[package]]
 name = "rexmail-tls"
 version = "0.1.0"
 dependencies = [
@@ -3218,6 +3272,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "rexmail-vault"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
@@ -3239,15 +3304,19 @@ dependencies = [
  "reqwest",
  "rexmail-acme",
  "rexmail-auth",
+ "rexmail-backup",
  "rexmail-config",
  "rexmail-dav",
  "rexmail-delivery",
  "rexmail-filter",
+ "rexmail-imap",
  "rexmail-mailauth",
  "rexmail-rules",
  "rexmail-setup",
  "rexmail-store",
+ "rexmail-sync",
  "rexmail-tls",
+ "rexmail-vault",
  "rust-embed",
  "rustls",
  "serde",
@@ -3256,6 +3325,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "totp-rs",
  "tower",
  "tracing",

@@ -46,6 +46,8 @@ options. rexmail aims for:
 | TLS between servers | ✅ Admin rules per destination (never, when offered, always, or always with a checked certificate), MTA-STS policies of other domains honored (RFC 8461), and each person can insist on TLS for the mail they get and the mail they send |
 | Quotas and sending limits | ✅ Storage per mailbox and per domain, default mailbox size and most accounts per domain, recipients on other servers per hour and per day for each person and each domain; a full mailbox refuses new mail during SMTP (452) and in IMAP (`OVERQUOTA`), warnings in the inbox at 90% and 100%, IMAP QUOTA (RFC 9208) and JMAP quotas (RFC 9425) for mail apps |
 | CalDAV and CardDAV (RFC 4791, 6352, 6578, 6638) | ✅ Calendars, task lists and address books on the panel's HTTPS port, found through `/.well-known/caldav` and `/.well-known/carddav`; queries with time ranges, recurrence (every RRULE part, overrides, expansion) and time zones, multiget, `sync-collection`, free-busy, vCard 3 and 4; invitations, replies and cancellations between accounts and by iMIP email to others; sharing with other accounts, read only or with changes, from the panel; works with Apple Calendar and Contacts, Thunderbird and DAVx⁵ with an app password |
+| IMAP import and sync | ✅ Per-account jobs that copy mail from another IMAP server once or on an interval: TLS or STARTTLS with checked or pinned certificates, password or app password (stored encrypted), special folders mapped by attribute or name, include/exclude patterns and folder rules, no duplicates, resumes where it stopped, follows flags and (if asked) deletions, age/size/rate limits, progress and logs; in the panel (people for themselves, admins for anyone) and with `rexmail sync` |
+| Backup and restore | ✅ Encrypted archives (Argon2id + AES-256-GCM, every byte authenticated) of the whole server (databases, mail, keys, settings, config) or of single domains and mailboxes; scheduled whole-server backups are incremental between full ones; to a local folder or any S3-compatible bucket, with retention; checks; mailboxes and domains restored into a running server (new, replace or merge), also from whole-server backups; a whole server restored on a new machine with `rexmail backup restore-server` |
 
 ## Quick start
 
@@ -111,6 +113,9 @@ The image runs as a non-root user; to bind ports below 1024 give it
 | `rexmail-delivery` | One path for new mail from SMTP and webmail: From checks, DKIM signing, local delivery and queueing |
 | `rexmail-web` | The web panel and webmail: HTTPS server, API and sessions |
 | `rexmail-dav` | CalDAV and CardDAV: WebDAV methods, iCalendar and vCard, recurrence, time zones, scheduling, sharing (its own `dav.db`) |
+| `rexmail-sync` | IMAP import and sync jobs: its own IMAP client, folder mapping, scheduler |
+| `rexmail-backup` | Backups and restores: archive format, snapshots, per-mailbox export and import, local and S3 storage, schedules |
+| `rexmail-vault` | Secrets the server must use again (sync passwords, storage keys), sealed with a key kept outside the database |
 | `web/admin` | The panel's pages (React, shadcn/ui, Tailwind); `npm ci && npm run build` before `cargo build` |
 
 Protocols are written in this repository. Well-tested crates are used for

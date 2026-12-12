@@ -20,9 +20,11 @@
 mod admin;
 mod assets;
 mod auth;
+mod backups;
 mod dav;
 mod error;
 mod forwarding;
+mod imapsync;
 mod jmap;
 mod limits;
 mod mail;
@@ -79,6 +81,10 @@ pub struct WebContext {
     pub dav: Option<Arc<rexmail_dav::Dav>>,
     webauthn: Option<Webauthn>,
     pending: Mutex<Pending>,
+    /// IMAP sync jobs, when the server runs them.
+    pub sync: Option<Arc<rexmail_sync::SyncService>>,
+    /// Backups, when the server runs them.
+    pub backup: Option<Arc<rexmail_backup::BackupService>>,
 }
 
 /// Short-lived state between two steps of a login or a setup.
@@ -149,6 +155,8 @@ impl WebContext {
             dav: None,
             webauthn,
             pending: Mutex::new(Pending::default()),
+            sync: None,
+            backup: None,
         }
     }
 
@@ -333,6 +341,8 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             delete(dav::unshare),
         )
         .route("/dav/shared/{id}", delete(dav::leave))
+        .merge(imapsync::routes())
+        .merge(backups::routes())
         .fallback(|| async { error::ApiError::not_found("this API address") })
         .layer(middleware::from_fn(api_guard));
     let dav = ctx
