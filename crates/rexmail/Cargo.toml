@@ -13,6 +13,7 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 getrandom = "0.4.4"
 rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
 rexmail-config = { version = "0.1.0", path = "../rexmail-config" }
+rexmail-imap = { version = "0.1.0", path = "../rexmail-imap" }
 rexmail-mailauth = { version = "0.1.0", path = "../rexmail-mailauth" }
 rexmail-queue = { version = "0.1.0", path = "../rexmail-queue" }
 rexmail-smtp = { version = "0.1.0", path = "../rexmail-smtp" }

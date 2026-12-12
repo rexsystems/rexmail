@@ -1430,6 +1430,7 @@ dependencies = [
  "getrandom 0.4.4",
  "rexmail-auth",
  "rexmail-config",
+ "rexmail-imap",
  "rexmail-mailauth",
  "rexmail-queue",
  "rexmail-smtp",
@@ -1464,6 +1465,18 @@ dependencies = [
 [[package]]
 name = "rexmail-imap"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "mail-parser",
+ "rexmail-auth",
+ "rexmail-store",
+ "rexmail-tls",
+ "rustls",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
 
 [[package]]
 name = "rexmail-mailauth"

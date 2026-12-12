@@ -27,7 +27,7 @@ options. rexmail aims for:
 | SMTP inbound (port 25) | ✅ local delivery, aliases, size limits, STARTTLS, relay protection |
 | SMTP submission (587 / 465) | ✅ STARTTLS and implicit TLS, AUTH PLAIN/LOGIN, send-as checks on MAIL FROM and the From header, outbound queue |
 | Outbound delivery | ✅ MX lookup (null MX, implicit MX), opportunistic STARTTLS, retries for 5 days, bounces |
-| IMAP (143 / 993) | 🚧 next |
+| IMAP (143 / 993) | ✅ IMAP4rev1 with STARTTLS and implicit TLS, LOGIN / AUTHENTICATE PLAIN (TLS only), folders with special-use, FETCH (envelope, body structure, sections), SEARCH, STORE, COPY, MOVE, UIDPLUS, IDLE, LITERAL+ |
 | Storage | ✅ SQLite metadata + deduplicated, zstd-compressed message files |
 | Setup wizard and automatic DNS | 🚧 planned |
 | SPF / DKIM / DMARC | ✅ DKIM signing (RSA-2048 and Ed25519 per domain), DNS records shown by `domain add` / `domain dns`; 🚧 checks on incoming mail |

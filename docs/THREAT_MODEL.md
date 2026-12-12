@@ -6,12 +6,13 @@ reach. Status: ✅ done, 🚧 planned.
 | Threat | Defence |
 | --- | --- |
 | Password guessing on SMTP/IMAP | Per-IP failure counting and temporary blocking shared by all protocols ✅; Argon2id hashes ✅; same timing for unknown users ✅; per-account limits 🚧 |
-| Sniffing credentials | AUTH is refused without TLS ✅; TLS 1.2/1.3 only via rustls ✅ |
+| Sniffing credentials | SMTP AUTH and IMAP LOGIN/AUTHENTICATE are refused without TLS (IMAP advertises LOGINDISABLED) ✅; TLS 1.2/1.3 only via rustls ✅ |
 | STARTTLS command injection | Bytes pipelined after STARTTLS are refused ✅; session state is reset after TLS ✅ |
 | Open relay | Port 25 never relays; submission requires login and TLS ✅ |
 | Sending as someone else | Logged-in users may only use their own address or aliases, both in MAIL FROM and in the From header ✅ |
 | Address harvesting | VRFY/EXPN never confirm addresses ✅ |
-| Memory exhaustion by clients | Bounded line lengths, message size limit, recipient limit, connection cap, idle timeouts ✅ |
+| Memory exhaustion by clients | Bounded line lengths, message size limit, recipient limit, connection cap, idle timeouts ✅; IMAP literals capped (small before login, message size after), at most 64 literals and 16 nesting levels per command, MIME parsing limited to 24 levels and 2000 parts, LIST patterns matched without backtracking ✅ |
+| Reading other users' mail over IMAP | Every mailbox lookup is scoped to the logged-in account's id ✅ |
 | Memory corruption | Rust with `unsafe_code = "forbid"` ✅; fuzzing of parsers 🚧 |
 | Path traversal through stored ids | Blob ids are validated hex digests ✅ |
 | Our server used to reach internal services | Outbound delivery refuses loopback, private and link-local addresses from DNS ✅ |

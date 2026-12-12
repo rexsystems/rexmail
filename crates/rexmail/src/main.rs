@@ -293,6 +293,27 @@ async fn serve(config: Config) -> Result<()> {
         let ctx = smtp.clone();
         tasks.spawn(async move { (name, rexmail_smtp::serve(listener, mode, ctx).await) });
     }
+    let imap = Arc::new(rexmail_imap::ImapContext {
+        store: store.clone(),
+        auth: auth.clone(),
+        hostname: config.server.hostname.clone(),
+        tls: Some(tls.clone()),
+        timeout: Duration::from_secs(limits.imap_timeout_seconds),
+        max_message_size: limits.max_message_size,
+        max_connections: 2000,
+    });
+    for (addr, implicit_tls, name) in [
+        (config.listen.imap, false, "imap"),
+        (config.listen.imaps, true, "imaps"),
+    ] {
+        let Some(addr) = addr else { continue };
+        let listener = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("cannot listen on {addr} for {name}"))?;
+        info!("{name} listening on {addr}");
+        let ctx = imap.clone();
+        tasks.spawn(async move { (name, rexmail_imap::serve(listener, implicit_tls, ctx).await) });
+    }
     if tasks.is_empty() {
         bail!("no listeners enabled in [listen]");
     }

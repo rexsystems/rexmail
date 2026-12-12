@@ -13,7 +13,10 @@ pub use blob::{BlobId, BlobStore};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -99,6 +102,14 @@ impl std::fmt::Debug for DkimKeyRecord {
             .field("algorithm", &self.algorithm)
             .field("created_at", &self.created_at)
             .finish_non_exhaustive()
+    }
+}
+
+struct Changing<'a>(&'a AtomicU64);
+
+impl Drop for Changing<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -227,6 +238,9 @@ fn uid_validity_now() -> u32 {
 pub struct Store {
     db: Arc<Mutex<Connection>>,
     blobs: BlobStore,
+    /// Bumped on every change to mailboxes or messages, so IMAP sessions
+    /// can notice new mail cheaply.
+    changes: Arc<AtomicU64>,
 }
 
 impl Store {
@@ -239,6 +253,7 @@ impl Store {
         Ok(Self {
             db: Arc::new(Mutex::new(conn)),
             blobs: BlobStore::open(data_dir.join("blobs"))?,
+            changes: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -253,6 +268,18 @@ impl Store {
         tokio::task::spawn_blocking(move || f(&this))
             .await
             .expect("store task panicked")
+    }
+
+    /// A number that changes whenever mailboxes or messages change.
+    pub fn version(&self) -> u64 {
+        self.changes.load(Ordering::Acquire)
+    }
+
+    /// Bumps the version now and again when dropped, after the change is
+    /// committed, so a reader that saw the first bump still sees a change.
+    fn changing(&self) -> Changing<'_> {
+        self.changes.fetch_add(1, Ordering::AcqRel);
+        Changing(&self.changes)
     }
 
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -411,6 +438,7 @@ impl Store {
     }
 
     pub fn delete_account(&self, address: &str) -> Result<()> {
+        let _changing = self.changing();
         let address = normalize_address(address)?;
         let n = self
             .conn()
@@ -553,6 +581,7 @@ impl Store {
     }
 
     pub fn create_mailbox(&self, account_id: i64, name: &str) -> Result<Mailbox> {
+        let _changing = self.changing();
         if name.is_empty()
             || name.eq_ignore_ascii_case("INBOX")
             || name.len() > 512
@@ -572,6 +601,7 @@ impl Store {
     }
 
     pub fn delete_mailbox(&self, account_id: i64, name: &str) -> Result<()> {
+        let _changing = self.changing();
         if name.eq_ignore_ascii_case("INBOX") {
             return Err(StoreError::Invalid("INBOX cannot be deleted".into()));
         }
@@ -586,6 +616,7 @@ impl Store {
     }
 
     pub fn rename_mailbox(&self, account_id: i64, from: &str, to: &str) -> Result<()> {
+        let _changing = self.changing();
         if from.eq_ignore_ascii_case("INBOX") || to.eq_ignore_ascii_case("INBOX") {
             return Err(StoreError::Invalid(
                 "renaming INBOX is not supported yet".into(),
@@ -608,6 +639,7 @@ impl Store {
     }
 
     pub fn set_subscribed(&self, account_id: i64, name: &str, on: bool) -> Result<()> {
+        let _changing = self.changing();
         let n = self.conn().execute(
             "UPDATE mailboxes SET subscribed = ?3 WHERE account_id = ?1 AND name = ?2",
             params![account_id, name, on as i64],
@@ -638,6 +670,7 @@ impl Store {
         internal_date: i64,
         flags: &[String],
     ) -> Result<u32> {
+        let _changing = self.changing();
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let uid: u32 = tx.query_row(
@@ -693,6 +726,7 @@ impl Store {
     }
 
     pub fn set_flags(&self, mailbox_id: i64, uid: u32, flags: &[String]) -> Result<()> {
+        let _changing = self.changing();
         self.conn().execute(
             "UPDATE messages SET flags = ?3 WHERE mailbox_id = ?1 AND uid = ?2",
             params![mailbox_id, uid, join_flags(flags)],
@@ -700,24 +734,81 @@ impl Store {
         Ok(())
     }
 
-    /// Copies messages to another mailbox; returns `(old_uid, new_uid)` pairs.
+    /// Copies messages to another mailbox in one transaction; returns
+    /// `(old_uid, new_uid)` pairs in ascending order of the old UIDs.
     pub fn copy(&self, from: i64, uids: &[u32], to: i64) -> Result<Vec<(u32, u32)>> {
-        let msgs: Vec<MessageMeta> = self
+        self.transfer(from, uids, to, false)
+    }
+
+    /// Moves messages to another mailbox in one transaction (RFC 6851);
+    /// returns `(old_uid, new_uid)` pairs in ascending order of old UIDs.
+    pub fn move_messages(&self, from: i64, uids: &[u32], to: i64) -> Result<Vec<(u32, u32)>> {
+        self.transfer(from, uids, to, true)
+    }
+
+    fn transfer(&self, from: i64, uids: &[u32], to: i64, remove: bool) -> Result<Vec<(u32, u32)>> {
+        let _changing = self.changing();
+        let mut msgs: Vec<MessageMeta> = self
             .messages(from)?
             .into_iter()
             .filter(|m| uids.contains(&m.uid))
             .collect();
+        msgs.sort_by_key(|m| m.uid);
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
         let mut out = Vec::with_capacity(msgs.len());
         for m in msgs {
-            let new = self.append(to, &m.blob, m.size, m.internal_date, &m.flags)?;
+            let new: u32 = tx.query_row(
+                "UPDATE mailboxes SET uid_next = uid_next + 1 WHERE id = ?1 RETURNING uid_next - 1",
+                [to],
+                |r| r.get(0),
+            )?;
+            if remove {
+                tx.execute(
+                    "UPDATE messages SET mailbox_id = ?2, uid = ?3 WHERE id = ?1",
+                    params![m.id, to, new],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO messages(mailbox_id, uid, blob, size, internal_date, flags)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        to,
+                        new,
+                        m.blob,
+                        m.size,
+                        m.internal_date,
+                        join_flags(&m.flags)
+                    ],
+                )?;
+            }
             out.push((m.uid, new));
         }
+        tx.commit()?;
         Ok(out)
+    }
+
+    /// Sets the flags of many messages in one transaction.
+    pub fn set_flags_many(&self, mailbox_id: i64, changes: &[(u32, Vec<String>)]) -> Result<()> {
+        let _changing = self.changing();
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut st = tx.prepare_cached(
+                "UPDATE messages SET flags = ?3 WHERE mailbox_id = ?1 AND uid = ?2",
+            )?;
+            for (uid, flags) in changes {
+                st.execute(params![mailbox_id, uid, join_flags(flags)])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Removes messages flagged `\Deleted` (optionally only the given UIDs)
     /// and returns the removed UIDs in ascending order.
     pub fn expunge(&self, mailbox_id: i64, only: Option<&[u32]>) -> Result<Vec<u32>> {
+        let _changing = self.changing();
         let doomed: Vec<MessageMeta> = self
             .messages(mailbox_id)?
             .into_iter()
