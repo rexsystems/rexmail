@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  DatabaseBackupIcon,
   ForwardIcon,
   GaugeIcon,
+  ImportIcon,
   LockIcon,
   ActivityIcon,
   ArchiveIcon,
@@ -66,6 +68,7 @@ const adminLinks = [
   { to: "/limits", label: "Quotas and limits", icon: GaugeIcon },
   { to: "/tls", label: "TLS between servers", icon: LockIcon },
   { to: "/spam/server", label: "Spam and quarantine", icon: ShieldBanIcon },
+  { to: "/backups", label: "Backups", icon: DatabaseBackupIcon },
   { to: "/audit", label: "Activity", icon: ActivityIcon },
 ];
 
@@ -410,6 +413,10 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
         >
           <KeyRoundIcon className="size-4 opacity-70" />
           API keys
+        </NavLink>
+        <NavLink to="/import" onClick={onNavigate} className={linkClass}>
+          <ImportIcon className="size-4 opacity-70" />
+          Import mail
         </NavLink>
         <NavLink to="/filters" onClick={onNavigate} className={linkClass}>
           <ForwardIcon className="size-4 opacity-70" />

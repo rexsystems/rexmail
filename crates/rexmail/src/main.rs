@@ -46,6 +46,12 @@ enum Command {
     /// Manage aliases (extra addresses that deliver to an account).
     #[command(subcommand)]
     Alias(AliasCmd),
+    /// Copy mail from other IMAP servers, once or on a schedule.
+    #[command(subcommand)]
+    Sync(rexmail_sync::cli::SyncCmd),
+    /// Back up and restore the server, domains and mailboxes.
+    #[command(subcommand)]
+    Backup(rexmail_backup::cli::BackupCmd),
 }
 
 #[derive(Subcommand)]
@@ -121,6 +127,10 @@ async fn run(cli: Cli) -> Result<()> {
     if let Command::Setup(args) = cli.command {
         return rexmail_setup::run(*args, &cli.config).await;
     }
+    // A new machine has no config or data yet.
+    if let Command::Backup(rexmail_backup::cli::BackupCmd::RestoreServer(args)) = cli.command {
+        return Ok(rexmail_backup::cli::restore_server(args).await?);
+    }
     let config = Config::load(&cli.config)?;
     match cli.command {
         Command::CheckConfig => {
@@ -128,7 +138,7 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
         Command::Setup(_) => unreachable!("handled above"),
-        Command::Serve => serve(config).await,
+        Command::Serve => serve(config, cli.config.clone()).await,
         Command::Domain(cmd) => {
             let store = Store::open(&config.server.data_dir)?;
             match cmd {
@@ -247,6 +257,21 @@ async fn run(cli: Cli) -> Result<()> {
             println!("{alias} now delivers to {target}");
             Ok(())
         }
+        Command::Sync(cmd) => {
+            let store = Store::open(&config.server.data_dir)?;
+            let sync = rexmail_sync::SyncService::open(store, &config.server.data_dir, "cli")?;
+            Ok(rexmail_sync::cli::run(sync, cmd).await?)
+        }
+        Command::Backup(cmd) => {
+            let store = Store::open(&config.server.data_dir)?;
+            let backup = rexmail_backup::BackupService::open(
+                store,
+                &config.server.data_dir,
+                Some(cli.config.clone()),
+                &config.server.hostname,
+            )?;
+            Ok(rexmail_backup::cli::run(backup, cmd).await?)
+        }
     }
 }
 
@@ -291,9 +316,21 @@ fn print_dns(store: &Store, config: &Config, domain: &str) -> Result<()> {
     Ok(())
 }
 
-async fn serve(config: Config) -> Result<()> {
+async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
     let store = Store::open(&config.server.data_dir)
         .with_context(|| format!("opening data dir {}", config.server.data_dir.display()))?;
+    // Sync jobs and backups run on their own schedules.
+    let sync = rexmail_sync::SyncService::open(store.clone(), &config.server.data_dir, "server")
+        .context("opening the sync jobs")?;
+    sync.start();
+    let backup = rexmail_backup::BackupService::open(
+        store.clone(),
+        &config.server.data_dir,
+        Some(config_path),
+        &config.server.hostname,
+    )
+    .context("opening the backup settings")?;
+    backup.start();
     // One certificate for every listener, swapped in place on renewal.
     let acme = rexmail_acme::from_config(&config);
     let (live, acme) = match (&config.tls.cert, &config.tls.key, acme) {
@@ -453,6 +490,8 @@ async fn serve(config: Config) -> Result<()> {
         web.delivery = delivery.clone();
         web.max_message_size = limits.max_message_size;
         web.listeners = listener_list(&config);
+        web.sync = Some(sync.clone());
+        web.backup = Some(backup.clone());
         let app = rexmail_web::router(Arc::new(web));
         let acceptor = rexmail_web::https_config(rexmail_acme::HttpsCerts {
             live: live.clone(),

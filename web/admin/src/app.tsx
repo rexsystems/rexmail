@@ -16,10 +16,12 @@ import { AccountsPage } from "@/pages/accounts";
 import { AliasesPage } from "@/pages/aliases";
 import { ApiKeysPage } from "@/pages/api-keys";
 import { AuditPage } from "@/pages/audit";
+import { BackupsPage } from "@/pages/backups";
 import { DomainDnsPage } from "@/pages/domain-dns";
 import { DomainsPage } from "@/pages/domains";
 import { FiltersPage } from "@/pages/filters";
 import { LoginPage } from "@/pages/login";
+import { MailImportPage } from "@/pages/mail-import";
 import { MailPage } from "@/pages/mail";
 import { OverviewPage } from "@/pages/overview";
 import { RelaysPage } from "@/pages/relays";
@@ -86,6 +88,7 @@ export function App() {
             <Route path="relays" element={<RelaysPage />} />
             <Route path="tls" element={<TlsPage />} />
             <Route path="spam/server" element={<SpamAdminPage />} />
+            <Route path="backups" element={<BackupsPage />} />
             <Route path="audit" element={<AuditPage />} />
           </>
         )}
@@ -103,6 +106,7 @@ export function App() {
         <Route path="mail/:folder/:uid" element={<MailPage />} />
         <Route path="security" element={<SecurityPage />} />
         <Route path="api-keys" element={<ApiKeysPage />} />
+        <Route path="import" element={<MailImportPage />} />
         <Route path="filters" element={<FiltersPage />} />
         <Route path="spam" element={<SpamPage />} />
         <Route path="quarantine" element={<QuarantinePage />} />

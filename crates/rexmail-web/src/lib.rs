@@ -20,7 +20,9 @@
 mod admin;
 mod assets;
 mod auth;
+mod backups;
 mod error;
+mod imapsync;
 mod jmap;
 mod limits;
 mod mail;
@@ -74,6 +76,10 @@ pub struct WebContext {
     pub jmap: jmap::JmapState,
     webauthn: Option<Webauthn>,
     pending: Mutex<Pending>,
+    /// IMAP sync jobs, when the server runs them.
+    pub sync: Option<Arc<rexmail_sync::SyncService>>,
+    /// Backups, when the server runs them.
+    pub backup: Option<Arc<rexmail_backup::BackupService>>,
 }
 
 /// Short-lived state between two steps of a login or a setup.
@@ -143,6 +149,8 @@ impl WebContext {
             jmap: jmap::JmapState::default(),
             webauthn,
             pending: Mutex::new(Pending::default()),
+            sync: None,
+            backup: None,
         }
     }
 
@@ -293,6 +301,8 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             "/mail/drafts",
             post(mail::save_draft).layer(DefaultBodyLimit::max(COMPOSE_LIMIT)),
         )
+        .merge(imapsync::routes())
+        .merge(backups::routes())
         .fallback(|| async { error::ApiError::not_found("this API address") })
         .layer(middleware::from_fn(api_guard));
     Router::new()

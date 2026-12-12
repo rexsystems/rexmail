@@ -45,6 +45,8 @@ options. rexmail aims for:
 | Forwarding, away reply and Sieve | ✅ Each person can forward to up to five addresses (with or without a copy), set an away reply with dates and one answer per sender every few days, and write Sieve scripts (RFC 5228 with fileinto, flags, vacation, reject, body, regex and more) in the panel or from mail apps over ManageSieve (RFC 5804, port 4190) |
 | TLS between servers | ✅ Admin rules per destination (never, when offered, always, or always with a checked certificate), MTA-STS policies of other domains honored (RFC 8461), and each person can insist on TLS for the mail they get and the mail they send |
 | Quotas and sending limits | ✅ Storage per mailbox and per domain, default mailbox size and most accounts per domain, recipients on other servers per hour and per day for each person and each domain; a full mailbox refuses new mail during SMTP (452) and in IMAP (`OVERQUOTA`), warnings in the inbox at 90% and 100%, IMAP QUOTA (RFC 9208) and JMAP quotas (RFC 9425) for mail apps |
+| IMAP import and sync | ✅ Per-account jobs that copy mail from another IMAP server once or on an interval: TLS or STARTTLS with checked or pinned certificates, password or app password (stored encrypted), special folders mapped by attribute or name, include/exclude patterns and folder rules, no duplicates, resumes where it stopped, follows flags and (if asked) deletions, age/size/rate limits, progress and logs; in the panel (people for themselves, admins for anyone) and with `rexmail sync` |
+| Backup and restore | ✅ Encrypted archives (Argon2id + AES-256-GCM, every byte authenticated) of the whole server (databases, mail, keys, settings, config) or of single domains and mailboxes; scheduled whole-server backups are incremental between full ones; to a local folder or any S3-compatible bucket, with retention; checks; mailboxes and domains restored into a running server (new, replace or merge), also from whole-server backups; a whole server restored on a new machine with `rexmail backup restore-server` |
 
 ## Quick start
 
@@ -109,6 +111,9 @@ The image runs as a non-root user; to bind ports below 1024 give it
 | `rexmail-managesieve` | The ManageSieve server for editing scripts from mail apps |
 | `rexmail-delivery` | One path for new mail from SMTP and webmail: From checks, DKIM signing, local delivery and queueing |
 | `rexmail-web` | The web panel and webmail: HTTPS server, API and sessions |
+| `rexmail-sync` | IMAP import and sync jobs: its own IMAP client, folder mapping, scheduler |
+| `rexmail-backup` | Backups and restores: archive format, snapshots, per-mailbox export and import, local and S3 storage, schedules |
+| `rexmail-vault` | Secrets the server must use again (sync passwords, storage keys), sealed with a key kept outside the database |
 | `web/admin` | The panel's pages (React, shadcn/ui, Tailwind); `npm ci && npm run build` before `cargo build` |
 
 Protocols are written in this repository. Well-tested crates are used for
