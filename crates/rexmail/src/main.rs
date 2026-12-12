@@ -453,6 +453,16 @@ async fn serve(config: Config) -> Result<()> {
         web.delivery = delivery.clone();
         web.max_message_size = limits.max_message_size;
         web.listeners = listener_list(&config);
+        let dav = rexmail_dav::Dav::open(
+            &config.server.data_dir,
+            store.clone(),
+            auth.clone(),
+            Some(delivery.clone()),
+        )
+        .context("cannot open the calendar and contacts database")?;
+        let dav = Arc::new(dav);
+        dav.spawn_sweeper();
+        web.dav = Some(dav);
         let app = rexmail_web::router(Arc::new(web));
         let acceptor = rexmail_web::https_config(rexmail_acme::HttpsCerts {
             live: live.clone(),

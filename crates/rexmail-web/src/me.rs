@@ -122,7 +122,7 @@ pub async fn change_password(
     let hashed = hash(&body.new).await?;
     ctx.store.set_password_hash_by_id(user.info.id, &hashed)?;
     ctx.store.delete_sessions_of(user.info.id)?;
-    ctx.jmap.forget(user.info.id);
+    ctx.forget_logins(user.info.id);
     user.audit(&ctx, "password changed", "signed out everywhere else");
     let cookie = start_session(&ctx, user.info.id, user.ip, &headers)?;
     Ok((
@@ -184,7 +184,7 @@ pub async fn totp_enable(
         ApiError::bad_request("that code doesn't match; check the time on your phone")
     })?;
     ctx.store.set_totp_secret(user.info.id, Some(&secret))?;
-    ctx.jmap.forget(user.info.id);
+    ctx.forget_logins(user.info.id);
     ctx.store.use_totp_step(user.info.id, step as i64)?;
     ctx.pending().totp_setups.remove(&user.info.id);
     user.audit(&ctx, "authenticator app on", "");
@@ -391,7 +391,7 @@ pub async fn delete_app_password(
         .map(|p| p.name)
         .ok_or_else(|| ApiError::not_found("app password"))?;
     ctx.store.delete_app_password(user.info.id, id)?;
-    ctx.jmap.forget(user.info.id);
+    ctx.forget_logins(user.info.id);
     user.audit(&ctx, "app password removed", &name);
     Ok(Json(json!({ "status": "ok" })))
 }

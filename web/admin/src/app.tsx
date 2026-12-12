@@ -18,6 +18,7 @@ import { ApiKeysPage } from "@/pages/api-keys";
 import { AuditPage } from "@/pages/audit";
 import { DomainDnsPage } from "@/pages/domain-dns";
 import { DomainsPage } from "@/pages/domains";
+import { CalendarsPage } from "@/pages/calendars";
 import { FiltersPage } from "@/pages/filters";
 import { LoginPage } from "@/pages/login";
 import { MailPage } from "@/pages/mail";
@@ -107,6 +108,7 @@ export function App() {
         <Route path="mail/:folder/:uid" element={<MailPage />} />
         <Route path="security" element={<SecurityPage />} />
         <Route path="api-keys" element={<ApiKeysPage />} />
+        <Route path="calendars" element={<CalendarsPage />} />
         <Route path="filters" element={<FiltersPage />} />
         <Route path="spam" element={<SpamPage />} />
         <Route path="quarantine" element={<QuarantinePage />} />

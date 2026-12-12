@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  CalendarDaysIcon,
   ForwardIcon,
   GaugeIcon,
   LockIcon,
@@ -414,6 +415,10 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
         >
           <KeyRoundIcon className="size-4 opacity-70" />
           API keys
+        </NavLink>
+        <NavLink to="/calendars" onClick={onNavigate} className={linkClass}>
+          <CalendarDaysIcon className="size-4 opacity-70" />
+          Calendars and contacts
         </NavLink>
         <NavLink to="/filters" onClick={onNavigate} className={linkClass}>
           <ForwardIcon className="size-4 opacity-70" />

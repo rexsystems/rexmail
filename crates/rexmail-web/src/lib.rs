@@ -20,6 +20,7 @@
 mod admin;
 mod assets;
 mod auth;
+mod dav;
 mod error;
 mod forwarding;
 mod jmap;
@@ -74,6 +75,8 @@ pub struct WebContext {
     pub max_message_size: usize,
     /// JMAP's login cache.
     pub jmap: jmap::JmapState,
+    /// CalDAV and CardDAV, when the server runs them.
+    pub dav: Option<Arc<rexmail_dav::Dav>>,
     webauthn: Option<Webauthn>,
     pending: Mutex<Pending>,
 }
@@ -143,8 +146,18 @@ impl WebContext {
             listeners: Vec::new(),
             started: Instant::now(),
             jmap: jmap::JmapState::default(),
+            dav: None,
             webauthn,
             pending: Mutex::new(Pending::default()),
+        }
+    }
+
+    /// Forgets the remembered mail-app logins of an account (JMAP,
+    /// CalDAV, CardDAV), after its password or app passwords change.
+    pub fn forget_logins(&self, account: i64) {
+        self.jmap.forget(account);
+        if let Some(dav) = &self.dav {
+            dav.forget(account);
         }
     }
 
@@ -309,14 +322,33 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             "/mail/drafts",
             post(mail::save_draft).layer(DefaultBodyLimit::max(COMPOSE_LIMIT)),
         )
+        .route("/dav/collections", get(dav::list).post(dav::create))
+        .route(
+            "/dav/collections/{id}",
+            patch(dav::update).delete(dav::remove),
+        )
+        .route("/dav/collections/{id}/shares", post(dav::share))
+        .route(
+            "/dav/collections/{id}/shares/{account}",
+            delete(dav::unshare),
+        )
+        .route("/dav/shared/{id}", delete(dav::leave))
         .fallback(|| async { error::ApiError::not_found("this API address") })
         .layer(middleware::from_fn(api_guard));
-    Router::new()
+    let dav = ctx
+        .dav
+        .clone()
+        .map(|d| rexmail_dav::routes(d, dav::client_ip));
+    let mut app = Router::new()
         .nest("/api", api)
         .merge(jmap::routes())
-        .fallback(assets::serve)
-        .layer(middleware::from_fn(security_headers))
-        .with_state(ctx)
+        .fallback(dav::fallback)
+        .with_state(ctx);
+    // CalDAV and CardDAV: /dav/… and the two well-known addresses.
+    if let Some(dav) = dav {
+        app = app.merge(dav);
+    }
+    app.layer(middleware::from_fn(security_headers))
 }
 
 /// Largest compose request: attachments travel as base64 in JSON.
