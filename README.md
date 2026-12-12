@@ -43,6 +43,7 @@ options. rexmail aims for:
 | Spam filter | ✅ Built in: rules on the sender checks, headers, links and attachments, a Bayes filter that learns from what people move to Junk and what they read, optional DNS blocklists (none by default), `X-Spam-Status` headers; very spammy mail refused during SMTP unless the recipient allows the sender |
 | Quarantine and per-user spam settings | ✅ Each person picks their own Junk and quarantine scores, keeps allow and block lists, previews held mail as plain text and releases or deletes it; admins keep server-wide lists and see every held message; held mail expires after 30 days |
 | Forwarding, away reply and Sieve | ✅ Each person can forward to up to five addresses (with or without a copy), set an away reply with dates and one answer per sender every few days, and write Sieve scripts (RFC 5228 with fileinto, flags, vacation, reject, body, regex and more) in the panel or from mail apps over ManageSieve (RFC 5804, port 4190) |
+| TLS between servers | ✅ Admin rules per destination (never, when offered, always, or always with a checked certificate), MTA-STS policies of other domains honored (RFC 8461), and each person can insist on TLS for the mail they get and the mail they send |
 
 ## Quick start
 

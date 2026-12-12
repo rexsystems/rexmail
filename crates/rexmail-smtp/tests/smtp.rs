@@ -519,3 +519,58 @@ async fn implicit_tls_port() {
     let ehlo = c.cmd("EHLO client").await;
     assert!(ehlo.contains("AUTH PLAIN LOGIN") && !ehlo.contains("STARTTLS"));
 }
+
+#[tokio::test]
+async fn mailboxes_that_ask_for_tls_refuse_plain_mail() {
+    let e = env();
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    e.store
+        .set_account_tls(
+            alice.id,
+            rexmail_store::AccountTls {
+                require_in: true,
+                require_out: false,
+            },
+        )
+        .unwrap();
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO sender.example.org").await;
+    assert!(
+        c.cmd("MAIL FROM:<x@sender.example.org>")
+            .await
+            .starts_with("250")
+    );
+    let r = c.cmd("RCPT TO:<hello@example.com>").await;
+    assert!(r.starts_with("530 5.7.0"), "{r}");
+    assert!(c.cmd("RCPT TO:<bob@example.com>").await.starts_with("250"));
+    c.cmd("RSET").await;
+
+    // Over TLS the same mailbox takes it.
+    assert!(c.cmd("STARTTLS").await.starts_with("220"));
+    let tls = tls_connector(&e.cert)
+        .connect("mail.example.com".try_into().unwrap(), c.io.into_inner())
+        .await
+        .unwrap();
+    let mut c = Client {
+        io: BufReader::new(tls),
+    };
+    c.cmd("EHLO sender.example.org").await;
+    assert!(
+        c.cmd("MAIL FROM:<x@sender.example.org>")
+            .await
+            .starts_with("250")
+    );
+    assert!(
+        c.cmd("RCPT TO:<alice@example.com>")
+            .await
+            .starts_with("250")
+    );
+}

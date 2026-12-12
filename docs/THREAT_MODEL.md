@@ -56,5 +56,7 @@ reach. Status: ✅ done, 🚧 planned.
 | Backscatter from away replies and rejects | No away reply to mail from lists, bulk senders, robots, `Auto-Submitted` mail, an empty sender or spam; one reply per sender every N days; replies are sent with an empty envelope sender so they can't bounce back ✅; a Sieve `reject` notice goes only to senders on this server, mail from elsewhere is dropped without a bounce ✅ |
 | Hostile Sieve scripts | Scripts are 64 KB at most, 20 per person, compiled with nesting limits and run with a step limit, a cap on variables and on outgoing messages; extensions that reach outside the account (include, notify, edit header, external lists) are switched off; a broken script falls back to the inbox ✅ |
 | ManageSieve login sniffed | AUTHENTICATE needs TLS first (STARTTLS), same per-IP failure counting as IMAP and SMTP; app passwords can be limited to it ✅ |
-| Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
+| Downgrade on outbound delivery | Domains with an MTA-STS policy in enforce mode only get mail at the servers they list, over TLS with a checked certificate; a fresh policy stays in force when DNS or the policy host fails, so an attacker can't strip it on the way ✅; admins can require TLS or a checked certificate per destination, and people can require TLS for what they send ✅; DANE 🚧 |
+| Our server used to reach internal services through MTA-STS | Policies are fetched over HTTPS only from public addresses, with no redirects and no proxy, at most 64 KB ✅ |
+| Plain-text mail to a mailbox that asked for TLS | Refused at RCPT with 530 until the sender uses STARTTLS ✅ |
 | Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |

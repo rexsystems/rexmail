@@ -532,7 +532,8 @@ fn listener_list(config: &Config) -> Vec<(String, std::net::SocketAddr)> {
 }
 
 /// Hourly cleanup: expired panel sessions, uploads nobody used, old
-/// change history and expired records of whom an away reply went to.
+/// change history, expired records of whom an away reply went to and
+/// MTA-STS policies past their max_age.
 async fn maintenance(store: Store) {
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {
@@ -540,6 +541,7 @@ async fn maintenance(store: Store) {
         let done = store
             .run(|st| -> rexmail_store::Result<(usize, usize, usize)> {
                 st.sieve_seen_expire()?;
+                st.mta_sts_expire()?;
                 Ok((
                     st.delete_expired_sessions()?,
                     // Uploads live a day, as RFC 8620 suggests at least an hour.

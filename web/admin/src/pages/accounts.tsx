@@ -1,5 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { EllipsisIcon, KeyRoundIcon, PencilIcon, PlusIcon, ShieldOffIcon, Trash2Icon } from "lucide-react";
+import {
+  EllipsisIcon,
+  KeyRoundIcon,
+  PencilIcon,
+  PlusIcon,
+  ShieldOffIcon,
+  Trash2Icon,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -26,10 +33,25 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { TlsChoices } from "@/pages/tls";
 import { api, type Account } from "@/lib/api";
 import { bytes } from "@/lib/format";
 import { useMe } from "@/lib/session";
@@ -37,16 +59,24 @@ import { useMe } from "@/lib/session";
 const GB = 1024 ** 3;
 
 function Usage({ used, quota }: { used: number; quota: number }) {
-  if (!quota) return <span className="text-muted-foreground">{bytes(used)}</span>;
+  if (!quota)
+    return <span className="text-muted-foreground">{bytes(used)}</span>;
   const pct = Math.min(100, (used / quota) * 100);
   return (
     <div className="flex items-center justify-end gap-2.5">
       <span className="text-muted-foreground tabular-nums">
-        {bytes(used)} <span className="text-muted-foreground/70">of {bytes(quota)}</span>
+        {bytes(used)}{" "}
+        <span className="text-muted-foreground/70">of {bytes(quota)}</span>
       </span>
       <span className="h-1.5 w-14 overflow-hidden rounded-full bg-muted">
         <span
-          className={pct > 90 ? "block h-full bg-destructive" : pct > 75 ? "block h-full bg-warning" : "block h-full bg-primary/70"}
+          className={
+            pct > 90
+              ? "block h-full bg-destructive"
+              : pct > 75
+                ? "block h-full bg-warning"
+                : "block h-full bg-primary/70"
+          }
           style={{ width: `${pct}%` }}
         />
       </span>
@@ -55,8 +85,18 @@ function Usage({ used, quota }: { used: number; quota: number }) {
 }
 
 function SecondFactor({ a }: { a: Account }) {
-  if (a.passkeys > 0 && a.totp) return <span className="text-sm">App and {a.passkeys} passkey{a.passkeys > 1 ? "s" : ""}</span>;
-  if (a.passkeys > 0) return <span className="text-sm">{a.passkeys} passkey{a.passkeys > 1 ? "s" : ""}</span>;
+  if (a.passkeys > 0 && a.totp)
+    return (
+      <span className="text-sm">
+        App and {a.passkeys} passkey{a.passkeys > 1 ? "s" : ""}
+      </span>
+    );
+  if (a.passkeys > 0)
+    return (
+      <span className="text-sm">
+        {a.passkeys} passkey{a.passkeys > 1 ? "s" : ""}
+      </span>
+    );
   if (a.totp) return <span className="text-sm">Authenticator app</span>;
   return <span className="text-sm text-warning">Password only</span>;
 }
@@ -72,10 +112,16 @@ type Dialog =
 export function AccountsPage() {
   const client = useQueryClient();
   const { data: me } = useMe();
-  const { data, isLoading } = useQuery({ queryKey: ["accounts"], queryFn: () => api.get<Account[]>("/accounts") });
+  const { data, isLoading } = useQuery({
+    queryKey: ["accounts"],
+    queryFn: () => api.get<Account[]>("/accounts"),
+  });
   const [dialog, setDialog] = useState<Dialog>(null);
   const [filter, setFilter] = useState("");
-  const [shownPassword, setShownPassword] = useState<{ address: string; password: string } | null>(null);
+  const [shownPassword, setShownPassword] = useState<{
+    address: string;
+    password: string;
+  } | null>(null);
 
   const refresh = () => {
     client.invalidateQueries({ queryKey: ["accounts"] });
@@ -86,16 +132,23 @@ export function AccountsPage() {
   const shown = useMemo(
     () =>
       (data ?? []).filter(
-        (a) => !filter || a.address.includes(filter.toLowerCase()) || a.display_name.toLowerCase().includes(filter.toLowerCase()),
+        (a) =>
+          !filter ||
+          a.address.includes(filter.toLowerCase()) ||
+          a.display_name.toLowerCase().includes(filter.toLowerCase()),
       ),
     [data, filter],
   );
 
   const resetPassword = useMutation({
-    mutationFn: (a: Account) => api.post<{ password: string | null }>(`/accounts/${a.id}/password`, {}),
+    mutationFn: (a: Account) =>
+      api.post<{ password: string | null }>(`/accounts/${a.id}/password`, {}),
     onSuccess: (res, a) => {
-      if (res.password) setShownPassword({ address: a.address, password: res.password });
-      toast.success(`New password set for ${a.address}. They were signed out everywhere.`);
+      if (res.password)
+        setShownPassword({ address: a.address, password: res.password });
+      toast.success(
+        `New password set for ${a.address}. They were signed out everywhere.`,
+      );
     },
     onError: (e) => toast.error(e.message),
   });
@@ -118,7 +171,10 @@ export function AccountsPage() {
 
   return (
     <>
-      <PageHeader title="Accounts" description="Mailboxes on this server. Each one can sign in to mail apps and to this panel.">
+      <PageHeader
+        title="Accounts"
+        description="Mailboxes on this server. Each one can sign in to mail apps and to this panel."
+      >
         <Button onClick={() => setDialog({ kind: "new" })}>
           <PlusIcon />
           New account
@@ -137,11 +193,18 @@ export function AccountsPage() {
       {isLoading ? (
         <Skeleton className="h-64 w-full" />
       ) : !data?.length ? (
-        <Empty title="No accounts yet">Add a domain first, then create the first mailbox on it.</Empty>
+        <Empty title="No accounts yet">
+          Add a domain first, then create the first mailbox on it.
+        </Empty>
       ) : (
         <>
           {data.length > 8 && (
-            <Input className="mb-3 max-w-xs" placeholder="Filter by address or name" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <Input
+              className="mb-3 max-w-xs"
+              placeholder="Filter by address or name"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
           )}
           <div className="overflow-hidden rounded-lg border bg-card">
             <Table>
@@ -156,19 +219,34 @@ export function AccountsPage() {
               </TableHeader>
               <TableBody>
                 {shown.map((a) => (
-                  <TableRow key={a.id} className={a.disabled ? "text-muted-foreground" : undefined}>
+                  <TableRow
+                    key={a.id}
+                    className={a.disabled ? "text-muted-foreground" : undefined}
+                  >
                     <TableCell>
                       <div className="leading-tight">
                         <p className="font-medium">
                           {a.address}
-                          {a.id === me?.id && <span className="ml-2 text-xs font-normal text-muted-foreground">you</span>}
+                          {a.id === me?.id && (
+                            <span className="ml-2 text-xs font-normal text-muted-foreground">
+                              you
+                            </span>
+                          )}
                         </p>
-                        {a.display_name && <p className="text-xs text-muted-foreground">{a.display_name}</p>}
+                        {a.display_name && (
+                          <p className="text-xs text-muted-foreground">
+                            {a.display_name}
+                          </p>
+                        )}
                       </div>
                     </TableCell>
                     <TableCell>
                       <div className="flex gap-1.5">
-                        {a.role === "admin" ? <Badge variant="default">Admin</Badge> : <Badge variant="outline">User</Badge>}
+                        {a.role === "admin" ? (
+                          <Badge variant="default">Admin</Badge>
+                        ) : (
+                          <Badge variant="outline">User</Badge>
+                        )}
                         {a.disabled && <Badge variant="secondary">Off</Badge>}
                       </div>
                     </TableCell>
@@ -181,25 +259,48 @@ export function AccountsPage() {
                     <TableCell>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${a.address}`}>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label={`Actions for ${a.address}`}
+                          >
                             <EllipsisIcon />
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-52">
-                          <DropdownMenuItem onSelect={() => setDialog({ kind: "edit", account: a })}>
+                          <DropdownMenuItem
+                            onSelect={() =>
+                              setDialog({ kind: "edit", account: a })
+                            }
+                          >
                             <PencilIcon />
                             Edit
                           </DropdownMenuItem>
-                          <DropdownMenuItem onSelect={() => setDialog({ kind: "password", account: a })}>
+                          <DropdownMenuItem
+                            onSelect={() =>
+                              setDialog({ kind: "password", account: a })
+                            }
+                          >
                             <KeyRoundIcon />
                             Set a new password
                           </DropdownMenuItem>
-                          <DropdownMenuItem disabled={!a.totp && a.passkeys === 0} onSelect={() => setDialog({ kind: "reset2fa", account: a })}>
+                          <DropdownMenuItem
+                            disabled={!a.totp && a.passkeys === 0}
+                            onSelect={() =>
+                              setDialog({ kind: "reset2fa", account: a })
+                            }
+                          >
                             <ShieldOffIcon />
                             Reset two-step sign-in
                           </DropdownMenuItem>
                           <DropdownMenuSeparator />
-                          <DropdownMenuItem variant="destructive" disabled={a.id === me?.id} onSelect={() => setDialog({ kind: "delete", account: a })}>
+                          <DropdownMenuItem
+                            variant="destructive"
+                            disabled={a.id === me?.id}
+                            onSelect={() =>
+                              setDialog({ kind: "delete", account: a })
+                            }
+                          >
                             <Trash2Icon />
                             Delete account
                           </DropdownMenuItem>
@@ -235,7 +336,9 @@ export function AccountsPage() {
         title={`Set a new password for ${dialog?.kind === "password" ? dialog.account.address : ""}?`}
         body="A new password is made up and shown once. They're signed out of this panel everywhere; mail apps will ask for the new password."
         action="Make new password"
-        onConfirm={() => dialog?.kind === "password" && resetPassword.mutate(dialog.account)}
+        onConfirm={() =>
+          dialog?.kind === "password" && resetPassword.mutate(dialog.account)
+        }
       />
       <Confirm
         open={dialog?.kind === "reset2fa"}
@@ -244,7 +347,9 @@ export function AccountsPage() {
         body="Their authenticator app and every passkey are removed, so they can sign in with the password alone and set them up again. Do this only once you're sure who's asking."
         action="Reset"
         destructive
-        onConfirm={() => dialog?.kind === "reset2fa" && reset2fa.mutate(dialog.account)}
+        onConfirm={() =>
+          dialog?.kind === "reset2fa" && reset2fa.mutate(dialog.account)
+        }
       />
       <Confirm
         open={dialog?.kind === "delete"}
@@ -253,7 +358,9 @@ export function AccountsPage() {
         body="The mailbox and every message in it are deleted for good. Mail sent to this address will bounce."
         action="Delete account"
         destructive
-        onConfirm={() => dialog?.kind === "delete" && remove.mutate(dialog.account)}
+        onConfirm={() =>
+          dialog?.kind === "delete" && remove.mutate(dialog.account)
+        }
       />
     </>
   );
@@ -277,7 +384,10 @@ function Confirm(props: {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction destructive={props.destructive} onClick={props.onConfirm}>
+          <AlertDialogAction
+            destructive={props.destructive}
+            onClick={props.onConfirm}
+          >
             {props.action}
           </AlertDialogAction>
         </AlertDialogFooter>
@@ -334,16 +444,31 @@ function NewAccountSheet({
         >
           <SheetHeader>
             <SheetTitle>New account</SheetTitle>
-            <SheetDescription>The address has to be on one of your domains.</SheetDescription>
+            <SheetDescription>
+              The address has to be on one of your domains.
+            </SheetDescription>
           </SheetHeader>
           <div className="space-y-5 p-5">
             <div className="space-y-2">
               <Label htmlFor="new-address">Mail address</Label>
-              <Input id="new-address" type="email" required autoFocus value={address} onChange={(e) => setAddress(e.target.value)} placeholder="ana@example.com" />
+              <Input
+                id="new-address"
+                type="email"
+                required
+                autoFocus
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="ana@example.com"
+              />
             </div>
             <div className="space-y-2">
               <Label htmlFor="new-name">Name</Label>
-              <Input id="new-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ana Popescu" />
+              <Input
+                id="new-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Ana Popescu"
+              />
             </div>
             <div className="space-y-2">
               <Label htmlFor="new-password">Password</Label>
@@ -355,19 +480,32 @@ function NewAccountSheet({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
-              <p className="text-xs text-muted-foreground">Leave it empty and a strong one is made up and shown once.</p>
+              <p className="text-xs text-muted-foreground">
+                Leave it empty and a strong one is made up and shown once.
+              </p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="new-quota">Storage limit</Label>
               <div className="flex items-center gap-2">
-                <Input id="new-quota" type="number" min="0" step="0.5" className="w-28" value={quota} onChange={(e) => setQuota(e.target.value)} placeholder="None" />
+                <Input
+                  id="new-quota"
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  className="w-28"
+                  value={quota}
+                  onChange={(e) => setQuota(e.target.value)}
+                  placeholder="None"
+                />
                 <span className="text-sm text-muted-foreground">GB</span>
               </div>
             </div>
             <label className="flex items-start justify-between gap-4 rounded-lg border p-3">
               <span className="space-y-0.5">
                 <span className="block text-sm font-medium">Admin</span>
-                <span className="block text-xs text-muted-foreground">Can manage domains, accounts and this server.</span>
+                <span className="block text-xs text-muted-foreground">
+                  Can manage domains, accounts and this server.
+                </span>
               </span>
               <Switch checked={admin} onCheckedChange={setAdmin} />
             </label>
@@ -399,14 +537,36 @@ function EditAccountSheet({
 }) {
   return (
     <Sheet open={account !== null} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent>{account && <EditForm key={account.id} account={account} self={self} onClose={onClose} onSaved={onSaved} />}</SheetContent>
+      <SheetContent>
+        {account && (
+          <EditForm
+            key={account.id}
+            account={account}
+            self={self}
+            onClose={onClose}
+            onSaved={onSaved}
+          />
+        )}
+      </SheetContent>
     </Sheet>
   );
 }
 
-function EditForm({ account, self, onClose, onSaved }: { account: Account; self: boolean; onClose: () => void; onSaved: () => void }) {
+function EditForm({
+  account,
+  self,
+  onClose,
+  onSaved,
+}: {
+  account: Account;
+  self: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const [name, setName] = useState(account.display_name);
-  const [quota, setQuota] = useState(account.quota_bytes ? String(+(account.quota_bytes / GB).toFixed(2)) : "");
+  const [quota, setQuota] = useState(
+    account.quota_bytes ? String(+(account.quota_bytes / GB).toFixed(2)) : "",
+  );
   const [admin, setAdmin] = useState(account.role === "admin");
   const [enabled, setEnabled] = useState(!account.disabled);
   const save = useMutation({
@@ -434,34 +594,71 @@ function EditForm({ account, self, onClose, onSaved }: { account: Account; self:
     >
       <SheetHeader>
         <SheetTitle>{account.address}</SheetTitle>
-        <SheetDescription>{self ? "Your own role and status can only be changed by another admin." : "Changes apply at once."}</SheetDescription>
+        <SheetDescription>
+          {self
+            ? "Your own role and status can only be changed by another admin."
+            : "Changes apply at once."}
+        </SheetDescription>
       </SheetHeader>
       <div className="space-y-5 p-5">
         <div className="space-y-2">
           <Label htmlFor="edit-name">Name</Label>
-          <Input id="edit-name" value={name} onChange={(e) => setName(e.target.value)} />
+          <Input
+            id="edit-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
         </div>
         <div className="space-y-2">
           <Label htmlFor="edit-quota">Storage limit</Label>
           <div className="flex items-center gap-2">
-            <Input id="edit-quota" type="number" min="0" step="0.5" className="w-28" value={quota} onChange={(e) => setQuota(e.target.value)} placeholder="None" />
-            <span className="text-sm text-muted-foreground">GB · {bytes(account.used_bytes)} used</span>
+            <Input
+              id="edit-quota"
+              type="number"
+              min="0"
+              step="0.5"
+              className="w-28"
+              value={quota}
+              onChange={(e) => setQuota(e.target.value)}
+              placeholder="None"
+            />
+            <span className="text-sm text-muted-foreground">
+              GB · {bytes(account.used_bytes)} used
+            </span>
           </div>
         </div>
         <label className="flex items-start justify-between gap-4 rounded-lg border p-3">
           <span className="space-y-0.5">
             <span className="block text-sm font-medium">Admin</span>
-            <span className="block text-xs text-muted-foreground">Can manage domains, accounts and this server.</span>
+            <span className="block text-xs text-muted-foreground">
+              Can manage domains, accounts and this server.
+            </span>
           </span>
           <Switch checked={admin} onCheckedChange={setAdmin} disabled={self} />
         </label>
         <label className="flex items-start justify-between gap-4 rounded-lg border p-3">
           <span className="space-y-0.5">
             <span className="block text-sm font-medium">Can sign in</span>
-            <span className="block text-xs text-muted-foreground">Turned off, the account keeps its mail but can't sign in anywhere.</span>
+            <span className="block text-xs text-muted-foreground">
+              Turned off, the account keeps its mail but can't sign in anywhere.
+            </span>
           </span>
-          <Switch checked={enabled} onCheckedChange={setEnabled} disabled={self} />
+          <Switch
+            checked={enabled}
+            onCheckedChange={setEnabled}
+            disabled={self}
+          />
         </label>
+        <div className="space-y-2">
+          <p className="text-sm font-medium">TLS with other servers</p>
+          <TlsChoices
+            path={`/accounts/${account.id}/tls`}
+            queryKey={["tls", "account", account.id]}
+          />
+          <p className="text-xs text-muted-foreground">
+            These two switches save as you flip them.
+          </p>
+        </div>
       </div>
       <SheetFooter className="flex-row justify-end border-t">
         <Button type="button" variant="ghost" onClick={onClose}>

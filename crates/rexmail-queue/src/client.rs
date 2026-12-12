@@ -1,6 +1,6 @@
 //! A small SMTP client for delivering to other servers.
 
-use crate::{QueueContext, Target};
+use crate::{QueueContext, Target, TlsNeed, TlsPlan};
 use rexmail_store::RelayHost;
 use rustls::{
     DigitallySignedStruct, SignatureScheme,
@@ -95,11 +95,12 @@ async fn cmd<S: AsyncRead + AsyncWrite + Unpin>(
 pub async fn deliver(
     ctx: &QueueContext,
     target: &Target,
+    plan: &TlsPlan,
     sender: &str,
     recipient: &str,
     data: &[u8],
 ) -> Outcome {
-    match deliver_inner(ctx, target, sender, recipient, data).await {
+    match deliver_inner(ctx, target, plan, sender, recipient, data).await {
         Ok(o) => o,
         Err(e) => Outcome::Temporary(format!("{} ({}): {e}", target.host, target.addr)),
     }
@@ -108,6 +109,7 @@ pub async fn deliver(
 async fn deliver_inner(
     ctx: &QueueContext,
     target: &Target,
+    plan: &TlsPlan,
     sender: &str,
     recipient: &str,
     data: &[u8],
@@ -126,7 +128,8 @@ async fn deliver_inner(
     if ehlo.code != 250 {
         return Ok(ehlo.outcome("EHLO"));
     }
-    if has_ext(&ehlo.text, "STARTTLS") {
+    let must = plan.need >= TlsNeed::Encrypted;
+    if plan.need != TlsNeed::Never && has_ext(&ehlo.text, "STARTTLS") {
         let r = cmd(&mut io, "STARTTLS", t).await?;
         if r.code == 220 {
             if !io.buffer().is_empty() {
@@ -134,9 +137,22 @@ async fn deliver_inner(
             }
             let name = ServerName::try_from(target.host.clone())
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-            let tls = timeout(t, connector().connect(name, io.into_inner()))
-                .await
-                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TLS timeout"))??;
+            let tls = if plan.need == TlsNeed::Verified {
+                ctx.relay_tls.clone().unwrap_or_else(verified_connector)
+            } else {
+                connector()
+            };
+            let tls = match timeout(t, tls.connect(name, io.into_inner())).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) if must => {
+                    return Ok(Outcome::Temporary(format!(
+                        "TLS with {} failed ({e}), and {}",
+                        target.host, plan.why
+                    )));
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err(io::Error::new(io::ErrorKind::TimedOut, "TLS timeout")),
+            };
             let mut io = BufReader::new(tls);
             let ehlo = cmd(&mut io, &format!("EHLO {}", ctx.hostname), t).await?;
             if ehlo.code != 250 {
@@ -144,6 +160,17 @@ async fn deliver_inner(
             }
             return transaction(&mut io, &ehlo.text, sender, recipient, data, t).await;
         }
+        if must {
+            return Ok(Outcome::Temporary(format!(
+                "{} refused STARTTLS ({} {}), and {}",
+                target.host, r.code, r.text, plan.why
+            )));
+        }
+    } else if must {
+        return Ok(Outcome::Temporary(format!(
+            "{} doesn't offer STARTTLS, and {}",
+            target.host, plan.why
+        )));
     }
     transaction(&mut io, &ehlo.text, sender, recipient, data, t).await
 }

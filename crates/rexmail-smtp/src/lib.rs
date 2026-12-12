@@ -541,6 +541,13 @@ async fn cmd_rcpt(
             send(conn, "451 4.3.0 Temporary server error").await
         }
         Ok(Route::Local(account_id)) => {
+            if !conn.get_ref().is_tls() && requires_tls(ctx, account_id).await {
+                return send(
+                    conn,
+                    "530 5.7.0 This mailbox takes mail only over TLS; send STARTTLS first",
+                )
+                .await;
+            }
             s.rcpts.push(Recipient::Local(account_id));
             send(conn, "250 2.1.5 OK").await
         }
@@ -557,6 +564,16 @@ async fn cmd_rcpt(
             send(conn, "554 5.7.1 Relay access denied").await
         }
     }
+}
+
+/// Whether the account asked to get mail only over TLS. A store error
+/// counts as no, so a broken setting never loses mail.
+async fn requires_tls(ctx: &SmtpContext, account_id: i64) -> bool {
+    ctx.store
+        .run(move |st| st.account_tls(account_id))
+        .await
+        .map(|t| t.require_in)
+        .unwrap_or(false)
 }
 
 /// Whether a local recipient's allow list names the sender.

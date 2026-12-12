@@ -14,6 +14,7 @@ mod mail;
 mod rules;
 mod spam;
 pub mod time;
+mod tls;
 
 pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSession};
 pub use apikeys::{ApiKey, RelayHost, Scope, api_key_hash, check_networks, ip_in};
@@ -28,6 +29,9 @@ pub use rules::{
 pub use spam::{
     DEFAULT_JUNK_SCORE, DEFAULT_QUARANTINE_SCORE, Destination, ListEntry, ListKind, QuarantineItem,
     SpamCheck, SpamSettings, normalize_pattern,
+};
+pub use tls::{
+    AccountTls, MAX_TLS_POLICIES, StoredSts, TlsPolicy, TlsPolicyEntry, valid_tls_domain,
 };
 
 use rusqlite::{Connection, OptionalExtension, params};

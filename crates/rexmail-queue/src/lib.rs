@@ -6,12 +6,13 @@
 //! send a bounce to the local sender.
 
 mod client;
+pub mod mta_sts;
 mod resolve;
 
 pub use client::Outcome;
 pub use resolve::{Resolver, Target};
 
-use rexmail_store::{QueuedMessage, Store, domain_of, now, time::rfc5322};
+use rexmail_store::{QueuedMessage, Store, TlsPolicy, domain_of, now, time::rfc5322};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{Notify, Semaphore};
 use tracing::{info, warn};
@@ -32,8 +33,9 @@ pub struct QueueContext {
     pub concurrency: usize,
     /// Wakes the worker early, for example right after a message is queued.
     pub wake: Arc<Notify>,
-    /// TLS for relay hosts. None checks their certificates against the
-    /// public roots, which is what real relays need.
+    /// TLS that checks certificates: for relay hosts, and for servers whose
+    /// TLS rule or MTA-STS policy asks for a valid certificate. None checks
+    /// them against the public roots, which is what real servers need.
     pub relay_tls: Option<tokio_rustls::TlsConnector>,
 }
 
@@ -125,13 +127,26 @@ async fn attempt(ctx: &QueueContext, item: &QueuedMessage) -> Outcome {
             Err(e) => return Outcome::Temporary(format!("cannot read relay settings: {e}")),
         }
     }
-    let targets = match ctx.resolver.resolve(domain_of(&item.recipient)).await {
+    let domain = domain_of(&item.recipient);
+    let plan = match tls_plan(ctx, &item.sender, domain).await {
+        Ok(p) => p,
+        Err(o) => return o,
+    };
+    let mut targets = match ctx.resolver.resolve(domain).await {
         Ok(t) => t,
         Err(o) => return o,
     };
+    if let Some(allowed) = &plan.mx {
+        targets.retain(|t| mta_sts::mx_matches(allowed, &t.host));
+        if targets.is_empty() {
+            return Outcome::Temporary(format!(
+                "no mail server of {domain} is one its MTA-STS policy lists"
+            ));
+        }
+    }
     let mut last = Outcome::Temporary("no mail server reachable".into());
     for t in targets {
-        let o = client::deliver(ctx, &t, &item.sender, &item.recipient, &data).await;
+        let o = client::deliver(ctx, &t, &plan, &item.sender, &item.recipient, &data).await;
         match o {
             Outcome::Delivered(_) | Outcome::Permanent(_) => return o,
             // A connection problem: try the next server.
@@ -139,6 +154,80 @@ async fn attempt(ctx: &QueueContext, item: &QueuedMessage) -> Outcome {
         }
     }
     last
+}
+
+/// How hard one delivery insists on TLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TlsNeed {
+    /// Never start TLS.
+    Never,
+    /// Encrypt when the server offers it; any certificate.
+    Opportunistic,
+    /// Encrypt or wait; any certificate.
+    Encrypted,
+    /// Encrypt with a certificate valid for the MX name, or wait.
+    Verified,
+}
+
+/// The TLS rule for one delivery and where it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsPlan {
+    pub need: TlsNeed,
+    /// MX names an MTA-STS policy allows.
+    pub mx: Option<Vec<String>>,
+    /// Why TLS is required, for the queue's error message.
+    pub why: String,
+}
+
+/// Works out the TLS rule for mail from `sender` to `domain`: an admin's
+/// rule for the destination comes first, then the domain's MTA-STS policy;
+/// a sender who asked for TLS raises either to at least "encrypted".
+pub async fn tls_plan(ctx: &QueueContext, sender: &str, domain: &str) -> Result<TlsPlan, Outcome> {
+    let (d, s) = (domain.to_owned(), sender.to_owned());
+    let (rule, sender_tls) = ctx
+        .store
+        .run(move |st| {
+            Ok::<_, rexmail_store::StoreError>((
+                st.tls_policy_for(&d)?,
+                st.sender_requires_tls(&s)?,
+            ))
+        })
+        .await
+        .map_err(|e| Outcome::Temporary(format!("cannot read TLS settings: {e}")))?;
+    let mut plan = match rule {
+        Some(p) => TlsPlan {
+            need: match p {
+                TlsPolicy::None => TlsNeed::Never,
+                TlsPolicy::May => TlsNeed::Opportunistic,
+                TlsPolicy::Encrypt => TlsNeed::Encrypted,
+                TlsPolicy::Verify => TlsNeed::Verified,
+            },
+            mx: None,
+            why: match p {
+                TlsPolicy::Verify => {
+                    format!("the TLS rule for {domain} asks for a valid certificate")
+                }
+                _ => format!("the TLS rule for {domain} asks for encryption"),
+            },
+        },
+        None => match mta_sts::policy_for(ctx, domain).await {
+            Some(p) if p.mode == "enforce" => TlsPlan {
+                need: TlsNeed::Verified,
+                mx: Some(p.mx),
+                why: format!("{domain}'s MTA-STS policy asks for a valid certificate"),
+            },
+            _ => TlsPlan {
+                need: TlsNeed::Opportunistic,
+                mx: None,
+                why: String::new(),
+            },
+        },
+    };
+    if sender_tls && plan.need < TlsNeed::Encrypted {
+        plan.need = TlsNeed::Encrypted;
+        plan.why = format!("{sender} sends mail only over TLS");
+    }
+    Ok(plan)
 }
 
 /// Tells the local sender that a message could not be delivered.

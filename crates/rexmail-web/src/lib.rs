@@ -28,6 +28,7 @@ mod rules;
 mod server;
 mod session;
 mod spam;
+mod tls;
 mod totp;
 
 pub use server::{http_redirect, https_config, serve_https};
@@ -208,6 +209,7 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
                 .delete(rules::delete_script),
         )
         .route("/me/sieve/{name}/rename", post(rules::rename_script))
+        .route("/me/tls", get(tls::get_mine).put(tls::set_mine))
         .route("/me/spam", get(spam::get_spam).put(spam::set_spam))
         .route("/me/spam/lists", post(spam::add_list))
         .route("/me/spam/lists/{id}", delete(spam::delete_list))
@@ -235,6 +237,15 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route(
             "/accounts/{id}",
             patch(admin::update_account).delete(admin::delete_account),
+        )
+        .route(
+            "/accounts/{id}/tls",
+            get(tls::get_account).put(tls::set_account),
+        )
+        .route("/tls", get(tls::overview))
+        .route(
+            "/tls/policies/{domain}",
+            put(tls::set_policy).delete(tls::delete_policy),
         )
         .route("/accounts/{id}/password", post(admin::reset_password))
         .route("/accounts/{id}/reset-2fa", post(admin::reset_2fa))

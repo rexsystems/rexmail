@@ -33,6 +33,14 @@ impl Resolver {
         Ok(Resolver::Dns(Box::new(r)))
     }
 
+    /// The DNS resolver, when this is real DNS.
+    pub(crate) fn dns(&self) -> Option<&TokioResolver> {
+        match self {
+            Resolver::Dns(r) => Some(r),
+            Resolver::Static(_) => None,
+        }
+    }
+
     pub async fn resolve(&self, domain: &str) -> Result<Vec<Target>, Outcome> {
         match self {
             Resolver::Static(t) => Ok(t.clone()),
@@ -41,7 +49,7 @@ impl Resolver {
     }
 }
 
-fn is_no_records(e: &NetError) -> (bool, bool) {
+pub(crate) fn is_no_records(e: &NetError) -> (bool, bool) {
     // (no records at all, domain does not exist)
     match e {
         NetError::Dns(DnsError::NoRecordsFound(NoRecords { response_code, .. })) => {
@@ -126,7 +134,7 @@ async fn resolve_dns(r: &TokioResolver, domain: &str) -> Result<Vec<Target>, Out
 
 /// Refuses to deliver to loopback, private or link-local addresses, so a
 /// hostile DNS record cannot point our server at internal services.
-fn is_public(ip: &std::net::IpAddr) -> bool {
+pub(crate) fn is_public(ip: &std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
             !(v4.is_loopback()

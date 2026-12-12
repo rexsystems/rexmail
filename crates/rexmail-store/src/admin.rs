@@ -56,6 +56,8 @@ const MIGRATIONS: &[&str] = &[
     crate::spam::MIGRATION,
     // 7: forwarding, automatic replies and Sieve scripts.
     crate::rules::MIGRATION,
+    // 8: TLS rules for mail between servers.
+    crate::tls::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

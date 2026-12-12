@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ForwardIcon,
+  LockIcon,
   ActivityIcon,
   ArchiveIcon,
   AtSignIcon,
@@ -59,6 +60,7 @@ const adminLinks = [
   { to: "/accounts", label: "Accounts", icon: UsersIcon },
   { to: "/aliases", label: "Aliases", icon: AtSignIcon },
   { to: "/relays", label: "Relay hosts", icon: WaypointsIcon },
+  { to: "/tls", label: "TLS between servers", icon: LockIcon },
   { to: "/spam/server", label: "Spam and quarantine", icon: ShieldBanIcon },
   { to: "/audit", label: "Activity", icon: ActivityIcon },
 ];
