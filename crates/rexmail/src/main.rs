@@ -408,6 +408,19 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         max_connections: 1000,
         delivery: delivery.clone(),
         filter,
+        greylist: fc.greylist.enabled.then(|| {
+            let g = &fc.greylist;
+            info!(
+                "greylisting is on: new senders wait {} minutes",
+                g.delay_minutes
+            );
+            rexmail_smtp::Greylist {
+                delay: g.delay_minutes.saturating_mul(60),
+                window: g.retry_window_hours.saturating_mul(3600),
+                remember: g.remember_days.saturating_mul(86_400),
+                skip_loopback: true,
+            }
+        }),
     });
 
     let mut tasks = tokio::task::JoinSet::new();

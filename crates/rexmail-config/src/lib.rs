@@ -138,6 +138,50 @@ pub struct FilterConfig {
     /// Days held mail stays in the quarantine.
     #[serde(default = "default_quarantine_days")]
     pub quarantine_days: i64,
+    /// Ask senders seen for the first time to try again later. Off by
+    /// default: it delays first mail from every new sender by minutes.
+    #[serde(default)]
+    pub greylist: GreylistConfig,
+}
+
+/// Greylisting settings, under `[filter.greylist]`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GreylistConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Minutes before a retry is taken.
+    #[serde(default = "default_greylist_delay")]
+    pub delay_minutes: u64,
+    /// Hours a first try waits for its retry.
+    #[serde(default = "default_greylist_window")]
+    pub retry_window_hours: u64,
+    /// Days a sender that came back passes without waiting again.
+    #[serde(default = "default_greylist_remember")]
+    pub remember_days: u64,
+}
+
+impl Default for GreylistConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            delay_minutes: default_greylist_delay(),
+            retry_window_hours: default_greylist_window(),
+            remember_days: default_greylist_remember(),
+        }
+    }
+}
+
+fn default_greylist_delay() -> u64 {
+    5
+}
+
+fn default_greylist_window() -> u64 {
+    48
+}
+
+fn default_greylist_remember() -> u64 {
+    35
 }
 
 impl Default for FilterConfig {
@@ -150,6 +194,7 @@ impl Default for FilterConfig {
             blocklists: Vec::new(),
             blocklist_points: default_blocklist_points(),
             quarantine_days: default_quarantine_days(),
+            greylist: GreylistConfig::default(),
         }
     }
 }
@@ -318,6 +363,27 @@ impl Config {
                 "limits.max_message_size is too small".into(),
             ));
         }
+        let g = &self.filter.greylist;
+        if g.enabled {
+            if g.delay_minutes == 0 || g.delay_minutes > 60 {
+                return Err(ConfigError::Invalid(
+                    "filter.greylist.delay_minutes must be between 1 and 60".into(),
+                ));
+            }
+            if g.retry_window_hours.saturating_mul(60) <= g.delay_minutes.saturating_mul(2)
+                || g.retry_window_hours > 24 * 14
+            {
+                return Err(ConfigError::Invalid(
+                    "filter.greylist.retry_window_hours must be well over the delay and at most two weeks"
+                        .into(),
+                ));
+            }
+            if g.remember_days == 0 || g.remember_days > 365 {
+                return Err(ConfigError::Invalid(
+                    "filter.greylist.remember_days must be between 1 and 365".into(),
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -325,6 +391,20 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn greylisting_is_off_unless_asked() {
+        let base = "[server]\nhostname = \"mail.example.com\"\n";
+        let cfg = Config::from_toml(base).unwrap();
+        assert!(!cfg.filter.greylist.enabled);
+        let on = Config::from_toml(&format!("{base}[filter.greylist]\nenabled = true\n")).unwrap();
+        assert!(on.filter.greylist.enabled);
+        assert_eq!(on.filter.greylist.delay_minutes, 5);
+        let never = format!(
+            "{base}[filter.greylist]\nenabled = true\ndelay_minutes = 60\nretry_window_hours = 1\n"
+        );
+        assert!(Config::from_toml(&never).is_err());
+    }
 
     #[test]
     fn acme_settings() {

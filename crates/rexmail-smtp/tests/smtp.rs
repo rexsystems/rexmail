@@ -51,6 +51,7 @@ fn env_with(filter: Option<Arc<rexmail_filter::Filter>>) -> Env {
             "mail.example.com",
         )),
         filter,
+        greylist: None,
     });
     Env {
         _dir: dir,
@@ -307,6 +308,7 @@ async fn spam_goes_to_junk_or_quarantine_by_score() {
     let e = Env {
         ctx: Arc::new(SmtpContext {
             filter: Some(Arc::new(filter)),
+            greylist: None,
             ..clone_ctx(&e.ctx)
         }),
         ..e
@@ -371,6 +373,7 @@ async fn very_spammy_mail_is_refused_unless_allowed() {
     let e = Env {
         ctx: Arc::new(SmtpContext {
             filter: Some(Arc::new(filter)),
+            greylist: None,
             ..clone_ctx(&e.ctx)
         }),
         ..e
@@ -407,6 +410,7 @@ fn clone_ctx(c: &SmtpContext) -> SmtpContext {
         max_connections: c.max_connections,
         delivery: c.delivery.clone(),
         filter: c.filter.clone(),
+        greylist: c.greylist,
     }
 }
 
@@ -719,4 +723,93 @@ async fn sending_limits_hold_back_signed_in_users() {
         .unwrap()
         .unwrap();
     assert_eq!(e.store.usage(alice.id).unwrap().sent_hour, 2);
+}
+
+#[tokio::test]
+async fn greylisting_asks_new_senders_to_come_back() {
+    let e = env();
+    let mut ctx = clone_ctx(&e.ctx);
+    ctx.greylist = Some(rexmail_smtp::Greylist {
+        delay: 1,
+        window: 3600,
+        remember: 86_400,
+        skip_loopback: false,
+    });
+    let addr = start(Arc::new(ctx), Mode::Inbound).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO sender.example.org").await;
+    assert!(
+        c.cmd("MAIL FROM:<news+1234@sender.example.org>")
+            .await
+            .starts_with("250")
+    );
+    let r = c.cmd("RCPT TO:<alice@example.com>").await;
+    assert!(r.starts_with("451 4.7.1"), "{r}");
+    // Too soon: still waiting.
+    let r = c.cmd("RCPT TO:<alice@example.com>").await;
+    assert!(r.starts_with("451 4.7.1"), "{r}");
+    // Unknown users are refused as before, not greylisted.
+    assert!(
+        c.cmd("RCPT TO:<nobody@example.com>")
+            .await
+            .starts_with("550")
+    );
+    c.cmd("RSET").await;
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    // The retry passes, and a bounce-style address with another number
+    // counts as the same sender.
+    assert!(
+        c.cmd("MAIL FROM:<news+9876@sender.example.org>")
+            .await
+            .starts_with("250")
+    );
+    let r = c.cmd("RCPT TO:<alice@example.com>").await;
+    assert!(r.starts_with("250"), "{r}");
+    // Another recipient is a new triplet.
+    let r = c.cmd("RCPT TO:<bob@example.com>").await;
+    assert!(r.starts_with("451"), "{r}");
+    c.cmd("RSET").await;
+
+    // A sender on bob's allow list never waits.
+    let bob = e
+        .store
+        .account_by_address("bob@example.com")
+        .unwrap()
+        .unwrap();
+    e.store
+        .add_spam_list(
+            Some(bob.id),
+            rexmail_store::ListKind::Allow,
+            "friend@partner.example.net",
+        )
+        .unwrap();
+    assert!(
+        c.cmd("MAIL FROM:<friend@partner.example.net>")
+            .await
+            .starts_with("250")
+    );
+    let r = c.cmd("RCPT TO:<bob@example.com>").await;
+    assert!(r.starts_with("250"), "{r}");
+}
+
+#[test]
+fn greylist_keys_group_networks_and_bounce_addresses() {
+    use rexmail_smtp::greylist_key;
+    let a = greylist_key(
+        "192.0.2.10".parse().unwrap(),
+        "Bounce-123-456@Example.ORG",
+        "a@example.com",
+    );
+    let b = greylist_key(
+        "192.0.2.200".parse().unwrap(),
+        "bounce-9-77@example.org",
+        "A@example.com",
+    );
+    assert_eq!(a, b);
+    assert_eq!(a, "192.0.2.0/24|bounce-#-#@example.org|a@example.com");
+    let c = greylist_key("2001:db8:1:2:3::4".parse().unwrap(), "", "a@example.com");
+    assert_eq!(c, "2001:db8:1:2::/64|<>|a@example.com");
 }

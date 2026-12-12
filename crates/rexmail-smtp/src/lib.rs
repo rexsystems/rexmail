@@ -21,7 +21,7 @@ use rexmail_store::Store;
 use rexmail_tls::{MaybeTls, TlsAcceptor, read_line_limited};
 use std::{
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -66,6 +66,26 @@ pub struct SmtpContext {
     /// Checks mail from other servers (SPF, DKIM, DMARC). `None` skips
     /// the checks.
     pub filter: Option<Arc<rexmail_filter::Filter>>,
+    /// Asks unknown senders to try again later. `None`, the default,
+    /// takes mail on the first try.
+    pub greylist: Option<Greylist>,
+}
+
+/// Greylisting: a sender, its network and a recipient seen for the first
+/// time are told to come back later. Real mail servers retry; much spam
+/// software doesn't.
+#[derive(Debug, Clone, Copy)]
+pub struct Greylist {
+    /// Seconds before a retry is accepted.
+    pub delay: u64,
+    /// Seconds a first try is remembered while waiting for the retry.
+    pub window: u64,
+    /// Seconds a sender that came back passes without waiting again,
+    /// counted from its last message.
+    pub remember: u64,
+    /// Programs on this machine never wait. The server always sets this;
+    /// tests turn it off to try greylisting over the loopback.
+    pub skip_loopback: bool,
 }
 
 const MAX_COMMAND_LINE: usize = 4096;
@@ -564,6 +584,18 @@ async fn cmd_rcpt(
             if full.is_some() {
                 return send(conn, "452 4.2.2 The mailbox is full; try again later").await;
             }
+            if let Some(g) = ctx.greylist
+                && s.mode == Mode::Inbound
+                && s.auth.is_none()
+                && greylisted(ctx, g, s, &addr, account_id).await
+            {
+                info!(session = s.id, peer = %s.peer, rcpt = %addr, "greylisted");
+                return send(
+                    conn,
+                    "451 4.7.1 Greylisted: this sender is new here, please try again in a few minutes",
+                )
+                .await;
+            }
             let lookup = addr.clone();
             let rcpt = ctx
                 .store
@@ -599,6 +631,83 @@ async fn cmd_rcpt(
             send(conn, "554 5.7.1 Relay access denied").await
         }
     }
+}
+
+/// Whether this try has to wait. Forwarding hosts, our own machine and
+/// senders on the recipient's allow list never wait, and neither does
+/// anyone when the store fails, so a broken database never loses mail.
+async fn greylisted(
+    ctx: &SmtpContext,
+    g: Greylist,
+    s: &Session,
+    rcpt: &str,
+    account_id: i64,
+) -> bool {
+    let ip = s.peer.ip();
+    if g.skip_loopback && ip.is_loopback() {
+        return false;
+    }
+    if let (rexmail_filter::Origin::Forwarder { .. }, _) =
+        forwarders::origin_of(&ctx.store, ip).await
+    {
+        return false;
+    }
+    let sender = s.mail_from.clone().unwrap_or_default();
+    let key = greylist_key(ip, &sender, rcpt);
+    let (delay, window, remember) = (g.delay as i64, g.window as i64, g.remember as i64);
+    let res = ctx
+        .store
+        .run(move |st| {
+            if st.sender_listed(account_id, &sender)? == Some(rexmail_store::ListKind::Allow) {
+                return Ok(true);
+            }
+            st.greylist_pass(&key, delay, window, remember)
+        })
+        .await;
+    match res {
+        Ok(pass) => !pass,
+        Err(e) => {
+            warn!("greylisting skipped: {e}");
+            false
+        }
+    }
+}
+
+/// The sender's network (a /24 for IPv4, a /64 for IPv6, since big
+/// senders retry from another machine nearby), its address with tags and
+/// numbers taken out (bounce addresses change on every try), and the
+/// recipient.
+pub fn greylist_key(ip: IpAddr, sender: &str, rcpt: &str) -> String {
+    let net = match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            format!("{}.{}.{}.0/24", o[0], o[1], o[2])
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+    };
+    let sender = sender.trim().to_ascii_lowercase();
+    let sender = match sender.rsplit_once('@') {
+        Some((local, domain)) => {
+            let local = local.split(['+', '=']).next().unwrap_or("");
+            let mut out = String::new();
+            for c in local.chars() {
+                if c.is_ascii_digit() {
+                    if !out.ends_with('#') {
+                        out.push('#');
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            format!("{out}@{domain}")
+        }
+        None if sender.is_empty() => "<>".to_owned(),
+        None => sender,
+    };
+    format!("{net}|{sender}|{}", rcpt.trim().to_ascii_lowercase())
 }
 
 fn capitalize(s: &str) -> String {
