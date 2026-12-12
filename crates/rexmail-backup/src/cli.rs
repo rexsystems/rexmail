@@ -540,7 +540,7 @@ pub async fn run(svc: Arc<BackupService>, cmd: BackupCmd) -> Result<()> {
                     .await?
             };
             println!(
-                "ok: {} archive from {}, {} entries, {} messages files checked",
+                "ok: {} archive from {}, {} entries, {} message files checked",
                 rep.header.kind.as_str(),
                 when(rep.header.created_at),
                 rep.entries,

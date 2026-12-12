@@ -926,8 +926,66 @@ impl BackupService {
 
     // ----- schedule runner -----
 
+    /// Removes work folders a crash left behind (older than a day, so a
+    /// backup another process is making right now is left alone).
+    pub fn clean_work(&self) -> usize {
+        let dir = self.data_dir.join(archive::WORK_DIR);
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            return 0;
+        };
+        let mut n = 0;
+        for e in rd.flatten() {
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > Duration::from_secs(24 * 3600));
+            if old
+                && std::fs::remove_dir_all(e.path())
+                    .or_else(|_| std::fs::remove_file(e.path()))
+                    .is_ok()
+            {
+                n += 1;
+            }
+        }
+        // Unfinished archives in local backup folders.
+        for t in self
+            .catalog
+            .targets()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.kind == "local")
+        {
+            let Ok(rd) = std::fs::read_dir(&t.path) else {
+                continue;
+            };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let old = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > Duration::from_secs(24 * 3600));
+                if old
+                    && name.starts_with(".rexmail-")
+                    && name.ends_with(".partial")
+                    && std::fs::remove_file(e.path()).is_ok()
+                {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
     /// Runs due schedules until the process ends.
     pub async fn scheduler(self: Arc<Self>) {
+        let cleaned = self.clean_work();
+        if cleaned > 0 {
+            tracing::info!("backup: removed {cleaned} unfinished work folders");
+        }
         if let Ok(n) = self.catalog.close_stale_runs()
             && n > 0
         {

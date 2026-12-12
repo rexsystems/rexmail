@@ -331,6 +331,15 @@ async fn certificates_passwords_and_policy() {
     ));
     let mut s993 = s.clone();
     s993.port = 993;
+    // A literal private address is refused right away...
+    assert!(matches!(
+        local
+            .svc
+            .create_job(&user, "alice@example.com", &s993, &Secret::new(PASSWORD)),
+        Err(SyncError::Invalid(_))
+    ));
+    // ...and a name pointing at one when the job connects.
+    s993.host = "localhost".into();
     let job = local
         .svc
         .create_job(&user, "alice@example.com", &s993, &Secret::new(PASSWORD))

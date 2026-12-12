@@ -77,6 +77,17 @@ pub fn validate(s: &JobSettings, admin: bool) -> Result<()> {
     {
         return bad("enter the other server's name, like imap.example.net");
     }
+    // A literal private address is refused now; names are checked again
+    // when the job connects.
+    if !admin
+        && let Ok(ip) = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+        && !client::is_public(ip)
+    {
+        return bad("that is a private or local address; only an admin can set up jobs for those");
+    }
     if s.port == 0 {
         return bad("the port must be between 1 and 65535");
     }
