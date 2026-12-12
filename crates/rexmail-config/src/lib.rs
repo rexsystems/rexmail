@@ -286,8 +286,10 @@ fn default_login_days() -> u32 {
     90
 }
 
+/// The record of admin changes is small and is what tells who changed
+/// what, so it is kept unless an admin sets a limit.
 fn default_audit_days() -> u32 {
-    365
+    0
 }
 
 fn default_reject_score() -> f64 {
@@ -584,7 +586,7 @@ mod tests {
             (30, 90),
             "kept for a limited time unless told otherwise"
         );
-        assert_eq!(cfg.logs.audit_days, 365);
+        assert_eq!(cfg.logs.audit_days, 0, "admin changes are kept");
         assert!(cfg.listen.metrics.is_none());
         let cfg = Config::from_toml(&format!(
             "{base}[listen]\nmetrics = \"127.0.0.1:9464\"\n[logs]\ndelivery_days = 7\naudit_days = 0\n"

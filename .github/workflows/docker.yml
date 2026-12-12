@@ -1,0 +1,37 @@
+name: Docker
+
+# Building the image takes about 20 minutes, so it runs when the image's own
+# files or the dependencies change, every Monday, and on demand.
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker-compose.example.yml
+      - tests/docker.sh
+      - Cargo.lock
+      - web/admin/package-lock.json
+      - .github/workflows/docker.yml
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - docker-compose.example.yml
+      - tests/docker.sh
+      - Cargo.lock
+      - web/admin/package-lock.json
+      - .github/workflows/docker.yml
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/docker.sh
