@@ -55,6 +55,58 @@ pub fn rfc5322(ts: i64) -> String {
     )
 }
 
+/// RFC 3339 date in UTC as JMAP writes it, e.g. `2026-12-12T14:40:00Z`.
+pub fn utc_date(ts: i64) -> String {
+    let (y, m, d, hh, mm, ss, _) = split(ts);
+    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
+}
+
+/// Parses an RFC 3339 date-time (`2026-12-12T14:40:00Z`, `...+02:00`,
+/// fractions of a second allowed) to Unix time.
+pub fn parse_utc_date(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't') {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let t = s.get(r)?;
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
+    };
+    let (y, m, d) = (num(0..4)?, num(5..7)? as u32, num(8..10)? as u32);
+    let (hh, mm, ss) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if b[13] != b':' || b[16] != b':' || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    if hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    if let Some(r) = rest.strip_prefix('.') {
+        let n = r.bytes().take_while(u8::is_ascii_digit).count();
+        if n == 0 {
+            return None;
+        }
+        rest = &r[n..];
+    }
+    let offset = match rest {
+        "Z" | "z" => 0,
+        _ if rest.len() == 6 && rest.as_bytes()[3] == b':' => {
+            let sign = match rest.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let oh: i64 = rest[1..3].parse().ok()?;
+            let om: i64 = rest[4..6].parse().ok()?;
+            sign * (oh * 3600 + om * 60)
+        }
+        _ => return None,
+    };
+    Some(days_from_civil(y, m, d) * 86_400 + hh * 3600 + mm * 60 + ss - offset)
+}
+
 /// IMAP date-time, e.g. `12-Dec-2026 14:40:00 +0000`.
 pub fn imap_datetime(ts: i64) -> String {
     let (y, m, d, hh, mm, ss, _) = split(ts);
@@ -119,5 +171,17 @@ mod tests {
             Some(ts - 14 * 3600 - 40 * 60)
         );
         assert_eq!(parse_imap_date("31-Foo-2026"), None);
+    }
+
+    #[test]
+    fn utc_dates_round_trip() {
+        assert_eq!(utc_date(1_797_086_400), "2026-12-12T14:40:00Z");
+        assert_eq!(parse_utc_date("2026-12-12T14:40:00Z"), Some(1_797_086_400));
+        assert_eq!(
+            parse_utc_date("2026-12-12T16:40:00.123+02:00"),
+            Some(1_797_086_400)
+        );
+        assert_eq!(parse_utc_date("2026-12-12 14:40:00Z"), None);
+        assert_eq!(parse_utc_date("2026-13-12T14:40:00Z"), None);
     }
 }

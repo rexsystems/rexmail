@@ -8,12 +8,14 @@
 mod admin;
 mod apppass;
 mod blob;
+mod jmap;
 mod mail;
 pub mod time;
 
 pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSession};
 pub use apppass::{AppPassword, Protocol, app_password_hash};
 pub use blob::{BlobId, BlobStore};
+pub use jmap::{ChangeKind, Changes, Upload};
 pub use mail::{ListFilter, ListedMessage, MailboxCounts, Summary};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -614,12 +616,25 @@ impl Store {
         if name.eq_ignore_ascii_case("INBOX") {
             return Err(StoreError::Invalid("INBOX cannot be deleted".into()));
         }
+        let blobs: Vec<String> = {
+            let conn = self.conn();
+            let mut st = conn.prepare(
+                "SELECT DISTINCT m.blob FROM messages m JOIN mailboxes b ON b.id = m.mailbox_id
+                 WHERE b.account_id = ?1 AND b.name = ?2",
+            )?;
+            let rows = st.query_map(params![account_id, name], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
         let n = self.conn().execute(
             "DELETE FROM mailboxes WHERE account_id = ?1 AND name = ?2",
             params![account_id, name],
         )?;
         if n == 0 {
             return Err(StoreError::NotFound(name.to_owned()));
+        }
+        // Its messages went with it; free the bodies nothing else uses.
+        for b in &blobs {
+            self.collect_blob(b)?;
         }
         Ok(())
     }
@@ -842,7 +857,8 @@ impl Store {
         let used: bool = self
             .conn()
             .query_row(
-                "SELECT 1 FROM messages WHERE blob = ?1 UNION ALL SELECT 1 FROM queue WHERE blob = ?1 LIMIT 1",
+                "SELECT 1 FROM messages WHERE blob = ?1 UNION ALL SELECT 1 FROM queue WHERE blob = ?1
+                 UNION ALL SELECT 1 FROM uploads WHERE blob = ?1 LIMIT 1",
                 [blob],
                 |_| Ok(()),
             )

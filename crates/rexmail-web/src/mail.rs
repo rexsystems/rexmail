@@ -34,7 +34,7 @@ use std::{
 };
 
 /// Folders every account has, in the order the webmail lists them.
-const SPECIAL: &[(&str, &str)] = &[
+pub(crate) const SPECIAL: &[(&str, &str)] = &[
     ("INBOX", "inbox"),
     ("Drafts", "drafts"),
     ("Sent", "sent"),
@@ -50,7 +50,7 @@ const MAX_INLINE_IMAGE: usize = 2 * 1024 * 1024;
 /// Most messages one list page may hold.
 const MAX_PAGE: usize = 200;
 
-fn role_of(name: &str) -> Option<&'static str> {
+pub(crate) fn role_of(name: &str) -> Option<&'static str> {
     SPECIAL
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -58,14 +58,14 @@ fn role_of(name: &str) -> Option<&'static str> {
 }
 
 /// A folder of the signed-in account, or 404.
-fn own_mailbox(st: &Store, account_id: i64, id: i64) -> ApiResult<Mailbox> {
+pub(crate) fn own_mailbox(st: &Store, account_id: i64, id: i64) -> ApiResult<Mailbox> {
     match st.mailbox_by_id(id)? {
         Some(m) if m.account_id == account_id => Ok(m),
         _ => Err(ApiError::not_found("folder")),
     }
 }
 
-fn special_mailbox(st: &Store, account_id: i64, name: &str) -> ApiResult<Mailbox> {
+pub(crate) fn special_mailbox(st: &Store, account_id: i64, name: &str) -> ApiResult<Mailbox> {
     if let Some(m) = st.mailbox(account_id, name)? {
         return Ok(m);
     }
@@ -74,7 +74,7 @@ fn special_mailbox(st: &Store, account_id: i64, name: &str) -> ApiResult<Mailbox
 
 // ---------------------------------------------------------------- parsing
 
-fn clip(s: &str, max: usize) -> &str {
+pub(crate) fn clip(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
     }
@@ -85,7 +85,7 @@ fn clip(s: &str, max: usize) -> &str {
     &s[..end]
 }
 
-fn one_line(s: &str, max_chars: usize) -> String {
+pub(crate) fn one_line(s: &str, max_chars: usize) -> String {
     let mut out = String::new();
     let mut space = false;
     for c in s.chars() {
@@ -107,7 +107,7 @@ fn one_line(s: &str, max_chars: usize) -> String {
 
 /// Text of a message for previews and search: the text part, or the HTML
 /// part with its tags taken out.
-fn plain_text(msg: &MessageRef<'_>) -> String {
+pub(crate) fn plain_text(msg: &MessageRef<'_>) -> String {
     if let Some(t) = msg.body_text(0) {
         return t.into_owned();
     }
@@ -117,7 +117,7 @@ fn plain_text(msg: &MessageRef<'_>) -> String {
     String::new()
 }
 
-fn html_to_text(html: &str) -> String {
+pub(crate) fn html_to_text(html: &str) -> String {
     let cleaned = ammonia::Builder::empty()
         .clean_content_tags(["style", "script", "head", "title"].into_iter().collect())
         .clean(html)
@@ -149,12 +149,12 @@ fn html_to_text(html: &str) -> String {
     out
 }
 
-struct Person {
-    name: String,
-    address: String,
+pub(crate) struct Person {
+    pub name: String,
+    pub address: String,
 }
 
-fn people(list: Option<AddressList<'_>>) -> Vec<Person> {
+pub(crate) fn people(list: Option<AddressList<'_>>) -> Vec<Person> {
     let Some(list) = list else { return Vec::new() };
     list.mailboxes()
         .map(|m| Person {
@@ -231,7 +231,7 @@ fn clip_bytes(b: &[u8], n: usize) -> &[u8] {
 }
 
 /// Fills in missing summaries for a folder.
-fn fill_summaries(st: &Store, mailbox_id: i64) -> ApiResult<()> {
+pub(crate) fn fill_summaries(st: &Store, mailbox_id: i64) -> ApiResult<()> {
     loop {
         let blobs = st.blobs_without_summary(mailbox_id, 200)?;
         if blobs.is_empty() {
@@ -353,7 +353,7 @@ pub struct FolderName {
     name: String,
 }
 
-fn check_folder_name(name: &str) -> ApiResult<String> {
+pub(crate) fn check_folder_name(name: &str) -> ApiResult<String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 100 {
         return Err(ApiError::bad_request(
@@ -429,7 +429,7 @@ pub struct ListQuery {
     flagged: bool,
 }
 
-fn has_flag(flags: &[String], f: &str) -> bool {
+pub(crate) fn has_flag(flags: &[String], f: &str) -> bool {
     flags.iter().any(|x| x.eq_ignore_ascii_case(f))
 }
 
@@ -495,7 +495,7 @@ fn load(
     Ok((meta, raw))
 }
 
-fn part_type(p: &MessagePart<'_>) -> String {
+pub(crate) fn part_type(p: &MessagePart<'_>) -> String {
     p.content_type()
         .map(|c| match c.subtype() {
             Some(s) => format!("{}/{}", c.ctype(), s),
@@ -606,7 +606,7 @@ fn render(meta: &rexmail_store::MessageMeta, raw: &[u8]) -> Value {
 
 /// Types a browser could run or show as a page; these are always sent as
 /// plain downloads.
-fn risky_type(t: &str) -> bool {
+pub(crate) fn risky_type(t: &str) -> bool {
     t.contains("html")
         || t.contains("xml")
         || t.contains("svg")
@@ -615,7 +615,7 @@ fn risky_type(t: &str) -> bool {
         || t == "application/pdf"
 }
 
-fn download(data: Vec<u8>, ctype: &str, name: &str) -> Response {
+pub(crate) fn download(data: Vec<u8>, ctype: &str, name: &str) -> Response {
     let ctype = if risky_type(ctype) || HeaderValue::from_str(ctype).is_err() {
         "application/octet-stream"
     } else {
@@ -912,7 +912,7 @@ fn parse_list(list: &[String]) -> ApiResult<Vec<(String, String)>> {
 }
 
 /// The addresses an account may send as: its own and its aliases.
-fn identities(st: &Store, address: &str) -> ApiResult<Vec<String>> {
+pub(crate) fn identities(st: &Store, address: &str) -> ApiResult<Vec<String>> {
     let mut out = vec![address.to_owned()];
     for a in st.aliases()? {
         if a.target == address && !a.address.starts_with('@') {

@@ -36,7 +36,8 @@ options. rexmail aims for:
 | Web panel (443) | ✅ HTTPS on the same certificate: overview, domains with live DNS status, accounts, aliases, activity log; sign-in with password plus authenticator app or passkey, or a passkey alone; built with React and shadcn/ui and embedded in the binary |
 | App passwords | ✅ One per mail app, limited to IMAP, SMTP, JMAP or calendars; required for mail apps once two-step sign-in is on |
 | Webmail | ✅ In the same panel: folders, search, read with safe HTML and blocked tracking pictures, attachments, write, reply, reply all, forward with attachments, drafts, move, archive, junk, delete, flags, keyboard shortcuts, phone layout |
-| JMAP, HTTP API | next |
+| JMAP (RFC 8620, 8621) | ✅ Session, folders, query and get with back references, search with snippets, flags, moves, drafts, upload and download, import, sending with identities, `/changes` for every write (IMAP, SMTP, webmail or JMAP), push over EventSource; works with app passwords |
+| HTTP send API | next |
 
 ## Quick start
 

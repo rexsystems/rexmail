@@ -16,7 +16,9 @@ ammonia = "4.2.6"
 anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "matched-path"] }
 base64 = "0.23.1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4.4"
+hex = "0.4.3"
 mail-builder = "2.0.1"
 mail-parser = "1.0.4"
 hyper = { version = "1", features = ["server", "http1", "http2"] }

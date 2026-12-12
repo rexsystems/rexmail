@@ -35,5 +35,10 @@ reach. Status: ✅ done, 🚧 planned.
 | Harmful attachments opened in the panel's origin | Downloads are always `Content-Disposition: attachment` with a sandbox CSP and `nosniff`; HTML, SVG, XML, JavaScript and PDF are sent as `application/octet-stream` ✅ |
 | Reading or changing other users' mail over the web | Every mailbox and message lookup checks the signed-in account owns it ✅ |
 | Sending as someone else from webmail | The From address must be the account's own or one of its aliases ✅; sent mail goes through the same checks, DKIM signing and queue as SMTP submission ✅ |
+| Reading other users' mail over JMAP | Every message, folder and blob is looked up with the signed-in account's id; uploads belong to the account that sent them; a blob id names a message the account holds or its own upload ✅ |
+| Cross-site use of a browser's saved JMAP login | The API takes only `application/json`, which a form on another site can't send ✅; downloads are attachments with a sandbox CSP, as in webmail ✅ |
+| Hidden recipients leaking through JMAP sending | The Bcc header is removed before a message leaves; the From header must be an address of the identity's account ✅ |
+| Old logins kept by JMAP's login cache | Logins are remembered for 60 seconds at most, by a hash of address and password, and forgotten at once on a password change, a new second factor or an app password removed ✅ |
+| Disk filled through uploads | 25 MB per upload, 200 MB waiting per account, unused uploads removed after a day ✅ |
 | Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
 | Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |

@@ -21,6 +21,7 @@ mod admin;
 mod assets;
 mod auth;
 mod error;
+mod jmap;
 mod mail;
 mod me;
 mod server;
@@ -65,6 +66,8 @@ pub struct WebContext {
     pub delivery: Arc<rexmail_delivery::Delivery>,
     /// Largest message the webmail may send, in bytes.
     pub max_message_size: usize,
+    /// JMAP's login cache.
+    pub jmap: jmap::JmapState,
     webauthn: Option<Webauthn>,
     pending: Mutex<Pending>,
 }
@@ -133,6 +136,7 @@ impl WebContext {
             live_cert: None,
             listeners: Vec::new(),
             started: Instant::now(),
+            jmap: jmap::JmapState::default(),
             webauthn,
             pending: Mutex::new(Pending::default()),
         }
@@ -234,6 +238,7 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .layer(middleware::from_fn(api_guard));
     Router::new()
         .nest("/api", api)
+        .merge(jmap::routes())
         .fallback(assets::serve)
         .layer(middleware::from_fn(security_headers))
         .with_state(ctx)
@@ -300,7 +305,11 @@ async fn security_headers(req: Request, next: Next) -> Response {
             "camera=(), microphone=(), geolocation=(), payment=()",
         ),
     ] {
-        h.insert(name, HeaderValue::from_static(value));
+        // A handler may have set a stricter policy (downloads are
+        // sandboxed); keep it.
+        if !h.contains_key(name) {
+            h.insert(name, HeaderValue::from_static(value));
+        }
     }
     res
 }

@@ -448,6 +448,7 @@ async fn serve(config: Config) -> Result<()> {
         wake: queue_wake,
     });
     tokio::spawn(rexmail_queue::run(queue));
+    tokio::spawn(maintenance(store.clone()));
     info!(
         "rexmail {} running as {}",
         env!("CARGO_PKG_VERSION"),
@@ -483,4 +484,31 @@ fn listener_list(config: &Config) -> Vec<(String, std::net::SocketAddr)> {
     .into_iter()
     .filter_map(|(name, addr)| Some((name.to_owned(), addr?)))
     .collect()
+}
+
+/// Hourly cleanup: expired panel sessions, uploads nobody used and old
+/// change history.
+async fn maintenance(store: Store) {
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        tick.tick().await;
+        let done = store
+            .run(|st| -> rexmail_store::Result<(usize, usize, usize)> {
+                Ok((
+                    st.delete_expired_sessions()?,
+                    // Uploads live a day, as RFC 8620 suggests at least an hour.
+                    st.sweep_uploads(24 * 3600)?,
+                    // A month of changes lets apps that were offline catch up.
+                    st.prune_changes(30 * 24 * 3600)?,
+                ))
+            })
+            .await;
+        match done {
+            Ok((s, u, c)) if s + u + c > 0 => {
+                info!("cleanup: {s} sessions, {u} uploads, {c} old changes removed")
+            }
+            Ok(_) => {}
+            Err(e) => warn!("cleanup failed: {e}"),
+        }
+    }
 }
