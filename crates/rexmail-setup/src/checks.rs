@@ -445,7 +445,14 @@ pub async fn live_records(
             continue;
         };
         let fqdn = format!("{}.", w.name);
-        let lookup = match resolver.lookup(fqdn.as_str(), rtype).await {
+        let mut found = resolver.lookup(fqdn.as_str(), rtype).await;
+        if rtype == RecordType::CNAME
+            && matches!(found, Err(NetError::Dns(DnsError::NoRecordsFound(_))))
+        {
+            // An address in the place of the alias has to show up too.
+            found = resolver.lookup(fqdn.as_str(), RecordType::A).await;
+        }
+        let lookup = match found {
             Ok(l) => l,
             Err(NetError::Dns(DnsError::NoRecordsFound(_))) => continue,
             Err(_) => return None,
@@ -464,6 +471,9 @@ pub async fn live_records(
                 RData::A(a) => Record::new("A", &w.name, &a.0.to_string()),
                 RData::AAAA(a) => Record::new("AAAA", &w.name, &a.0.to_string()),
                 RData::CNAME(c) => Record::new("CNAME", &w.name, &c.0.to_utf8()),
+                RData::SRV(s) => {
+                    Record::srv(&w.name, s.priority, s.weight, s.port, &s.target.to_utf8())
+                }
                 _ => continue,
             };
             out.push(rec);

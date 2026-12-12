@@ -305,6 +305,17 @@ fn print_dns(store: &Store, config: &Config, domain: &str) -> Result<()> {
         println!("       {value}");
     }
     println!();
+    println!("So mail apps find their settings on their own, also publish:");
+    println!();
+    let services = rexmail_autoconfig::Services::from_config(config);
+    for r in rexmail_setup::plan::discovery_records(&domain.to_lowercase(), &services) {
+        println!("  {:<5} {}", r.kind, r.name);
+        match r.priority {
+            Some(p) => println!("        {p} {}", r.content),
+            None => println!("        {}", r.content),
+        }
+    }
+    println!();
     println!(
         "Also point {} (A/AAAA) at this server, and ask your hosting provider",
         config.server.hostname
@@ -490,6 +501,7 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         web.delivery = delivery.clone();
         web.max_message_size = limits.max_message_size;
         web.listeners = listener_list(&config);
+        web.services = rexmail_autoconfig::Services::from_config(&config);
         let dav = rexmail_dav::Dav::open(
             &config.server.data_dir,
             store.clone(),

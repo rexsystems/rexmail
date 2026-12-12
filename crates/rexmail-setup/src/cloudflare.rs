@@ -72,11 +72,41 @@ struct ApiRecord {
     #[serde(rename = "type")]
     kind: String,
     name: String,
+    #[serde(default)]
     content: String,
+    /// The parts of records that aren't plain text, such as SRV.
+    #[serde(default)]
+    data: Option<SrvData>,
     #[serde(default)]
     priority: Option<u16>,
     #[serde(default)]
     proxied: Option<bool>,
+}
+
+/// Other kinds of records have other parts here, so nothing is required.
+#[derive(Deserialize)]
+struct SrvData {
+    #[serde(default)]
+    priority: Option<u16>,
+    #[serde(default)]
+    weight: Option<u16>,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    target: Option<String>,
+}
+
+impl SrvData {
+    fn record(&self, name: &str) -> Option<Record> {
+        let target = self.target.as_deref()?;
+        Some(Record::srv(
+            name,
+            self.priority?,
+            self.weight?,
+            self.port?,
+            target,
+        ))
+    }
 }
 
 /// What `apply` did.
@@ -195,9 +225,16 @@ impl Cloudflare {
                     .and_then(|i| i.total_pages)
                     .is_none_or(|t| page >= t);
             for r in list {
-                let mut rec = Record::new(&r.kind, &r.name, &r.content);
+                let srv = r.data.filter(|_| r.kind == "SRV");
+                let mut rec = match srv.and_then(|d| d.record(&r.name)) {
+                    Some(srv) => srv,
+                    None => {
+                        let mut rec = Record::new(&r.kind, &r.name, &r.content);
+                        rec.priority = r.priority.filter(|_| rec.kind == "MX");
+                        rec
+                    }
+                };
                 rec.id = Some(r.id);
-                rec.priority = r.priority.filter(|_| rec.kind == "MX");
                 rec.proxied = r.proxied;
                 out.push(rec);
             }
@@ -216,7 +253,19 @@ impl Cloudflare {
             "ttl": 1,
             "comment": "set by rexmail setup",
         });
-        if let Some(p) = r.priority {
+        if let Some((port, target)) = r.srv_target() {
+            let weight = r.content.split(' ').next().unwrap_or("0");
+            // Cloudflare takes SRV records in parts, not as text.
+            b["data"] = json!({
+                "priority": r.priority.unwrap_or(0),
+                "weight": weight.parse::<u16>().unwrap_or(0),
+                "port": port,
+                "target": target,
+            });
+            if let Some(b) = b.as_object_mut() {
+                b.remove("content");
+            }
+        } else if let Some(p) = r.priority {
             b["priority"] = json!(p);
         }
         if matches!(r.kind.as_str(), "A" | "AAAA" | "CNAME") {
@@ -280,11 +329,15 @@ impl Cloudflare {
                             self.update(zone, id_of(first)?, &c.new).await?;
                             done.updated += 1;
                         }
-                        Some(first) => {
+                        Some(_) => {
                             // A record can't become another type in place,
-                            // and a CNAME can't sit next to an address.
-                            self.delete(zone, id_of(first)?).await?;
-                            done.removed += 1;
+                            // and a CNAME can't sit next to anything else,
+                            // so all the old ones go first.
+                            for r in c.old.iter() {
+                                self.delete(zone, id_of(r)?).await?;
+                                done.removed += 1;
+                            }
+                            rest = [].iter();
                             self.create(zone, &c.new).await?;
                             done.created += 1;
                         }

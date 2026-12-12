@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  DownloadIcon,
   KeyRoundIcon,
   LoaderCircleIcon,
   MonitorSmartphoneIcon,
@@ -42,6 +43,7 @@ export function SecurityPage() {
         <TotpSection me={me} />
         <PasskeySection me={me} />
         <AppPasswordSection />
+        <MailAppsSection me={me} />
         <Section
           title="Mail between servers"
           description="Mail usually travels encrypted, but a server that can't do TLS still gets it. Turn these on to insist."
@@ -454,6 +456,31 @@ function PasskeySection({ me }: { me: Me }) {
           ))}
         </ul>
       )}
+    </Section>
+  );
+}
+
+function MailAppsSection({ me }: { me: Me }) {
+  return (
+    <Section
+      title="Set up a mail app"
+      description="Thunderbird, Outlook and most other apps find the server from your address and ask only for a password."
+    >
+      <p className="mb-4 text-sm text-muted-foreground">
+        On an iPhone, iPad or Mac, open this page in Safari and download the
+        profile, then install it from Settings. It adds mail, calendars and
+        contacts for {me.address}. The password isn't in it; the device asks
+        for one
+        {me.totp || me.passkeys.length > 0
+          ? ", which has to be an app password allowed to use IMAP, SMTP and calendars."
+          : "."}
+      </p>
+      <Button variant="outline" asChild>
+        <a href="/api/me/apple-profile">
+          <DownloadIcon />
+          Apple profile
+        </a>
+      </Button>
     </Section>
   );
 }

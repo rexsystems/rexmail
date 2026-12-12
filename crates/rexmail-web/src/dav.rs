@@ -185,13 +185,16 @@ pub async fn leave(
 }
 
 /// The panel's fallback: a CalDAV or CardDAV client asking `/` for its
-/// principal is answered by `rexmail-dav`; everything else gets the
-/// panel's pages.
+/// principal is answered by `rexmail-dav`, and Outlook asking for settings
+/// by `autoconfig`; everything else gets the panel's pages.
 pub async fn fallback(State(ctx): State<Arc<WebContext>>, uri: Uri, req: Request) -> Response {
     if let Some(dav) = ctx.dav.clone()
         && rexmail_dav::is_root_discovery(req.method(), uri.path())
     {
         return rexmail_dav::handle_root(dav, client_ip, req).await;
+    }
+    if rexmail_autoconfig::autodiscover::is_path(uri.path()) {
+        return crate::autoconfig::autodiscover(ctx, req).await;
     }
     crate::assets::serve(uri).await
 }

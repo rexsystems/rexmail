@@ -139,6 +139,8 @@ export interface DnsRecord {
   content: string;
   priority: number | null;
   status: RecordStatus;
+  /** Only helps mail apps find their settings; mail works without it. */
+  optional: boolean;
   why: string;
   now: string[];
 }

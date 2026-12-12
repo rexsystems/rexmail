@@ -25,6 +25,7 @@ hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 rexmail-acme = { version = "0.1.0", path = "../rexmail-acme" }
+rexmail-autoconfig = { version = "0.1.0", path = "../rexmail-autoconfig" }
 rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
 rexmail-delivery = { version = "0.1.0", path = "../rexmail-delivery" }
 rexmail-config = { version = "0.1.0", path = "../rexmail-config" }

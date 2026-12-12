@@ -88,7 +88,9 @@ pub async fn serve_https(
     }
 }
 
-/// Sends every plain HTTP request to the same path on `public_url`.
+/// Sends every plain HTTP request to the same path on `public_url`. Mail
+/// apps asking `autoconfig.<domain>` for settings come this way too, since
+/// the certificate is only for the server's own name.
 pub async fn http_redirect(listener: TcpListener, public_url: String) -> std::io::Result<()> {
     let public_url: Arc<str> = public_url.trim_end_matches('/').into();
     loop {
@@ -105,9 +107,12 @@ pub async fn http_redirect(listener: TcpListener, public_url: String) -> std::io
                     .map(|p| p.as_str())
                     .unwrap_or("/");
                 let location = format!("{public_url}{path}");
+                // Outlook only follows this kind.
+                let discovery = rexmail_autoconfig::autodiscover::is_path(req.uri().path());
+                let status = if discovery { 302 } else { 308 };
                 async move {
                     hyper::Response::builder()
-                        .status(308)
+                        .status(status)
                         .header("location", location)
                         .body(Body::empty())
                 }

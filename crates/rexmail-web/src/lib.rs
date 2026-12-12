@@ -21,6 +21,7 @@ mod addressing;
 mod admin;
 mod assets;
 mod auth;
+mod autoconfig;
 mod backups;
 mod dav;
 mod error;
@@ -76,6 +77,8 @@ pub struct WebContext {
     pub delivery: Arc<rexmail_delivery::Delivery>,
     /// Largest message the webmail may send, in bytes.
     pub max_message_size: usize,
+    /// What mail apps are told to connect to.
+    pub services: rexmail_autoconfig::Services,
     /// JMAP's login cache.
     pub jmap: jmap::JmapState,
     /// CalDAV and CardDAV, when the server runs them.
@@ -151,6 +154,7 @@ impl WebContext {
             public_url: public_url.to_owned(),
             live_cert: None,
             listeners: Vec::new(),
+            services: rexmail_autoconfig::Services::standard(hostname, public_url),
             started: Instant::now(),
             jmap: jmap::JmapState::default(),
             dav: None,
@@ -209,6 +213,7 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/me", get(me::get_me))
         .route("/me/password", post(me::change_password))
+        .route("/me/apple-profile", get(autoconfig::apple_profile))
         .route("/me/name", post(me::change_name))
         .route("/me/totp/setup", post(me::totp_setup))
         .route("/me/totp/enable", post(me::totp_enable))
@@ -415,6 +420,7 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
     let mut app = Router::new()
         .nest("/api", api)
         .merge(jmap::routes())
+        .merge(autoconfig::routes())
         .fallback(dav::fallback)
         .with_state(ctx);
     // CalDAV and CardDAV: /dav/… and the two well-known addresses.

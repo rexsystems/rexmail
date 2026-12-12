@@ -106,6 +106,33 @@ fn ok(result: Value) -> (u16, Value) {
     )
 }
 
+/// Like the real API, refuses an alias next to other records and gives SRV
+/// records, which are sent in parts, their text.
+fn accept(st: &State, id: &str, mut r: Value) -> Result<Value, (u16, Value)> {
+    let clash = st.records.iter().any(|o| {
+        o["id"] != id && o["name"] == r["name"] && (o["type"] == "CNAME" || r["type"] == "CNAME")
+    });
+    let parts_missing = r["type"] == "SRV" && !r["data"].is_object();
+    if clash || parts_missing {
+        return Err((
+            400,
+            json!({"success": false, "errors": [{"code": 81053, "message": "bad record"}]}),
+        ));
+    }
+    if r["type"] == "SRV" {
+        let d = r["data"].clone();
+        r["priority"] = d["priority"].clone();
+        r["content"] = json!(format!(
+            "{} {} {}",
+            d["weight"],
+            d["port"],
+            d["target"].as_str().unwrap()
+        ));
+    }
+    r["id"] = json!(id);
+    Ok(r)
+}
+
 fn handle(s: &Mutex<State>, method: &str, target: &str, auth: &str, body: Value) -> (u16, Value) {
     let mut st = s.lock().unwrap();
     st.log.push(format!("{method} {target}"));
@@ -150,20 +177,24 @@ fn handle(s: &Mutex<State>, method: &str, target: &str, auth: &str, body: Value)
         }
         ("POST", ["zones", "zone1", "dns_records"]) => {
             st.next_id += 1;
-            let mut r = body;
-            r["id"] = json!(format!("rec{}", st.next_id));
+            let r = match accept(&st, &format!("rec{}", st.next_id), body) {
+                Ok(r) => r,
+                Err(e) => return e,
+            };
             st.records.push(r.clone());
             ok(r)
         }
         ("PUT", ["zones", "zone1", "dns_records", id]) => {
+            let new = match accept(&st, id, body) {
+                Ok(r) => r,
+                Err(e) => return e,
+            };
             let Some(r) = st.records.iter_mut().find(|r| r["id"] == *id) else {
                 return (
                     404,
                     json!({"success": false, "errors": [{"code": 81044, "message": "not found"}]}),
                 );
             };
-            let mut new = body;
-            new["id"] = json!(id);
             *r = new.clone();
             ok(new)
         }
@@ -306,6 +337,57 @@ async fn alias_is_replaced_by_an_address() {
     assert_eq!(f.find("A", "mail.x.org")[0]["content"], "203.0.113.5");
 }
 
+#[tokio::test]
+async fn alias_replaces_every_record_of_its_name() {
+    let f = fake(vec![
+        json!({"type": "A", "name": "autoconfig.x.org", "content": "198.51.100.9"}),
+        json!({"type": "AAAA", "name": "autoconfig.x.org", "content": "2001:db8::9"}),
+    ])
+    .await;
+    let cf = Cloudflare::new(TOKEN, Some(&f.url)).unwrap();
+    let zone = cf.find_zone("x.org").await.unwrap();
+    let want = vec![Record::new("CNAME", "autoconfig.x.org", "mail.x.org")];
+    let changes = plan::plan(&want, &cf.records(&zone).await.unwrap());
+    let done = cf.apply(&zone, &changes, |_| false).await.unwrap();
+    assert_eq!(done.skipped.len(), 1, "not without a yes");
+    let done = cf.apply(&zone, &changes, |_| true).await.unwrap();
+    assert_eq!((done.created, done.removed), (1, 2));
+    assert_eq!(f.records().len(), 1);
+    assert_eq!(
+        f.find("CNAME", "autoconfig.x.org")[0]["content"],
+        "mail.x.org"
+    );
+}
+
+#[tokio::test]
+async fn srv_records_are_sent_in_parts_and_read_back() {
+    let f = fake(vec![json!({
+        "type": "SRV", "name": "_autodiscover._tcp.x.org", "content": "1 443 mail.other.net",
+        "priority": 0, "data": {"priority": 0, "weight": 1, "port": 443, "target": "mail.other.net"},
+    })])
+    .await;
+    let cf = Cloudflare::new(TOKEN, Some(&f.url)).unwrap();
+    let zone = cf.find_zone("x.org").await.unwrap();
+    let want = vec![
+        Record::srv("_imaps._tcp.x.org", 0, 1, 993, "mail.x.org"),
+        Record::srv("_autodiscover._tcp.x.org", 0, 1, 443, "mail.x.org"),
+    ];
+    let changes = plan::plan(&want, &cf.records(&zone).await.unwrap());
+    let done = cf.apply(&zone, &changes, |_| false).await.unwrap();
+    assert_eq!((done.created, done.skipped.len()), (1, 1));
+    assert_eq!(
+        f.find("SRV", "_imaps._tcp.x.org")[0]["data"],
+        json!({"priority": 0, "weight": 1, "port": 993, "target": "mail.x.org"})
+    );
+
+    let again = plan::plan(&want, &cf.records(&zone).await.unwrap());
+    assert_eq!(again[0].kind, ChangeKind::Keep);
+    let done = cf.apply(&zone, &again, |_| true).await.unwrap();
+    assert_eq!((done.created, done.updated), (0, 1));
+    let left = plan::plan(&want, &cf.records(&zone).await.unwrap());
+    assert!(left.iter().all(|c| c.kind == ChangeKind::Keep));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn wizard_sets_up_a_server_without_questions() {
     let f = fake(vec![
@@ -363,6 +445,15 @@ async fn wizard_sets_up_a_server_without_questions() {
         .filter(|r| r["name"].as_str().unwrap().ends_with("._domainkey.x.org"))
         .collect();
     assert_eq!(dkim.len(), 2);
+    for (service, port) in [("imaps", 993), ("submissions", 465), ("autodiscover", 443)] {
+        let srv = f.find("SRV", &format!("_{service}._tcp.x.org"));
+        assert_eq!(srv[0]["data"]["port"], port, "{service}");
+        assert_eq!(srv[0]["data"]["target"], "mail.x.org", "{service}");
+    }
+    assert_eq!(
+        f.find("CNAME", "autoconfig.x.org")[0]["content"],
+        "mail.x.org"
+    );
 
     // A second run changes nothing and keeps the account.
     let before = f.log().len();
