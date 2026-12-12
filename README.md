@@ -13,8 +13,9 @@ Existing all-in-one mail servers are either many containers glued together
 (Postfix, Dovecot, Rspamd, a database, a web server…) or have a huge number of
 options. rexmail aims for:
 
-- **5-minute setup:** one command, a few questions; server checks, DKIM and
-  DNS records done for you (certificates and client autoconfiguration next).
+- **5-minute setup:** one command, a few questions; server checks, DKIM, DNS
+  records and Let's Encrypt certificates done for you (client
+  autoconfiguration next).
 - **Secure by default:** TLS 1.2+ only, no login without TLS, Argon2id
   passwords, per-IP brute-force blocking, no `unsafe` code in the project.
 - **Small and fast:** a single async Rust process; target is a 1 GB VPS.
@@ -29,7 +30,8 @@ options. rexmail aims for:
 | Outbound delivery | ✅ MX lookup (null MX, implicit MX), opportunistic STARTTLS, retries for 5 days, bounces |
 | IMAP (143 / 993) | ✅ IMAP4rev1 with STARTTLS and implicit TLS, LOGIN / AUTHENTICATE PLAIN (TLS only), folders with special-use, FETCH (envelope, body structure, sections), SEARCH, STORE, COPY, MOVE, UIDPLUS, IDLE, LITERAL+ |
 | Storage | ✅ SQLite metadata + deduplicated, zstd-compressed message files |
-| Setup wizard | ✅ `rexmail setup`: checks the server (ports, outgoing port 25, clock, reverse DNS, spam blocklists), writes the config, makes the first account and DKIM keys, sets the DNS records through the Cloudflare API (shows every change first, merges SPF, never replaces a record pointing elsewhere without asking) or lists them for other providers; 🚧 automatic certificates |
+| Setup wizard | ✅ `rexmail setup`: checks the server (ports, outgoing port 25, clock, reverse DNS, spam blocklists), writes the config, makes the first account and DKIM keys, sets the DNS records through the Cloudflare API (shows every change first, merges SPF, never replaces a record pointing elsewhere without asking) or lists them for other providers, gets a Let's Encrypt certificate once you agree to its terms |
+| Certificates | ✅ ACME with TLS-ALPN-01 on port 443 (no web server needed), renewed in the background a third of the way before expiry and swapped in without a restart |
 | SPF / DKIM / DMARC | ✅ DKIM signing (RSA-2048 and Ed25519 per domain), DNS records shown by `domain add` / `domain dns`; 🚧 checks on incoming mail |
 | Web panel, webmail, JMAP | later phases |
 
@@ -45,8 +47,13 @@ The setup works without questions too, for scripts:
 
 ```sh
 REXMAIL_CLOUDFLARE_TOKEN=... rexmail setup --non-interactive --yes \
-    --domain example.com --admin you@example.com
+    --domain example.com --admin you@example.com --agree-letsencrypt-terms
 ```
+
+`--agree-letsencrypt-terms` says that you, the server's owner, have read
+[Let's Encrypt's Subscriber Agreement](https://letsencrypt.org/repository/)
+and agree to it. Without it, setup skips the certificate; in a terminal it
+shows you the terms and asks.
 
 ### By hand
 
@@ -57,8 +64,8 @@ cp rexmail.example.toml rexmail.toml   # set server.hostname, data_dir, ports
 ./target/release/rexmail -c rexmail.toml serve
 ```
 
-Without `[tls] cert/key` a self-signed certificate is generated, which is only
-good for testing.
+Without `[tls] cert/key` or `[tls] acme = true` a self-signed certificate is
+generated, which is only good for testing.
 
 ### Docker
 
@@ -77,6 +84,7 @@ The image runs as a non-root user; to bind ports below 1024 give it
 | --- | --- |
 | `rexmail` | The binary: `setup`, `serve`, `domain`, `user`, `alias` commands |
 | `rexmail-setup` | The setup wizard: server checks, DNS plan, Cloudflare API |
+| `rexmail-acme` | Automatic certificates: ACME account, TLS-ALPN-01 answer, renewal |
 | `rexmail-config` | The TOML config with safe defaults |
 | `rexmail-store` | Accounts, mailboxes, messages, queue (SQLite + blob files) |
 | `rexmail-auth` | Argon2id, SASL decoding, login rate limiting |

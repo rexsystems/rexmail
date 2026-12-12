@@ -21,5 +21,8 @@ reach. Status: ✅ done, 🚧 planned.
 | Theft of DKIM private keys | Keys live only in the data directory's database, never in logs or debug output ✅; data directory permissions and key rotation command 🚧 |
 | Leak of the DNS API token used by setup | The wizard asks for a token limited to one zone's DNS, reads it without echo (or from an environment variable), keeps it only in memory, and never prints it, even in errors ✅ |
 | Setup breaking a domain's existing mail or web | Every DNS change is shown before it is made; SPF is merged, never doubled; an existing DMARC policy is kept; records pointing elsewhere (MX, A, CNAME, another DKIM key) are replaced only on a separate yes or `--replace-existing` ✅ |
+| Theft of the TLS or ACME account key | Both are written atomically, readable by the owner only (0600), and never logged ✅ |
+| Certificate for our name issued to someone else, or our challenge answer reused | The TLS-ALPN-01 answer is only given to connections that ask for `acme-tls/1` with our host name, and only while an order is open; CAA records 🚧 |
+| Expired certificate | Renewal starts with a third of the lifetime left, retries hourly on failure, and the new certificate is used without a restart ✅; expiry alert for the admin 🚧 |
 | Downgrade on outbound delivery | MTA-STS and DANE 🚧 |
 | Tampered dependencies | `cargo-deny` in CI ✅; reproducible signed releases 🚧 |

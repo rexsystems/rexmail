@@ -9,6 +9,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+rexmail-acme = { version = "0.1.0", path = "../rexmail-acme" }
 rexmail-auth = { version = "0.1.0", path = "../rexmail-auth" }
 rexmail-config = { version = "0.1.0", path = "../rexmail-config" }
 rexmail-mailauth = { version = "0.1.0", path = "../rexmail-mailauth" }

@@ -73,6 +73,22 @@ pub struct SetupArgs {
     /// Cloudflare API address (for tests).
     #[arg(long, hide = true)]
     pub cloudflare_api: Option<String>,
+    /// You have read Let's Encrypt's Subscriber Agreement and agree to it.
+    /// Needed to get certificates when setup runs without questions.
+    #[arg(long)]
+    pub agree_letsencrypt_terms: bool,
+    /// Don't set up automatic certificates.
+    #[arg(long)]
+    pub no_certificate: bool,
+    /// ACME directory (for tests and other certificate authorities).
+    #[arg(long, hide = true)]
+    pub acme_directory: Option<String>,
+    /// Extra root certificate to trust for the ACME directory (for tests).
+    #[arg(long, hide = true)]
+    pub acme_root: Option<PathBuf>,
+    /// Where to answer the certificate challenge (for tests).
+    #[arg(long, hide = true)]
+    pub acme_challenge: Option<std::net::SocketAddr>,
 }
 
 struct Ui {
@@ -337,8 +353,12 @@ pub async fn run(args: SetupArgs, config_path: &Path) -> Result<()> {
         print_manual(&wanted);
     }
 
-    // 5. Done.
-    heading(5, "Ready");
+    // 5. Certificate.
+    heading(5, "Certificate");
+    let cert_ready = certificate(&ui, &args, config_path, &config, &hostname, &admin).await?;
+
+    // 6. Done.
+    heading(6, "Ready");
     if let Some(pw) = password {
         line(&ok(), format!("{} {admin}", style("account:").bold()));
         line(
@@ -356,13 +376,174 @@ pub async fn run(args: SetupArgs, config_path: &Path) -> Result<()> {
     println!(
         "   In a mail app use {hostname}, IMAP port 993 and SMTP port 465, both with SSL/TLS."
     );
-    if config.tls.cert.is_none() {
+    if !cert_ready && config.tls.cert.is_none() {
         println!(
-            "   Until you add a certificate in [tls], mail apps will warn about the\n   \
-             self-signed one. Automatic certificates are the next thing coming to setup."
+            "   Until there is a real certificate, mail apps will warn about the\n   \
+             self-signed one. Run rexmail setup again to set one up."
         );
     }
     println!();
+    Ok(())
+}
+
+/// Sets up automatic certificates. Returns true when the server will have a
+/// real certificate (now, or as soon as `rexmail serve` gets one).
+async fn certificate(
+    ui: &Ui,
+    args: &SetupArgs,
+    config_path: &Path,
+    config: &Config,
+    hostname: &str,
+    admin: &str,
+) -> Result<bool> {
+    if config.tls.cert.is_some() {
+        line(&ok(), "using the certificate set in [tls]");
+        return Ok(true);
+    }
+    if args.no_certificate {
+        line(
+            &warn(),
+            "skipped; mail apps will warn about the self-signed one",
+        );
+        return Ok(false);
+    }
+    let directory = args
+        .acme_directory
+        .clone()
+        .or_else(|| config.tls.acme_directory.clone())
+        .unwrap_or_else(|| rexmail_acme::LETS_ENCRYPT.to_owned());
+    let challenge = args
+        .acme_challenge
+        .or(config.tls.acme_challenge)
+        .unwrap_or(rexmail_acme::CHALLENGE_PORT_443);
+    let mut acme = rexmail_acme::Acme::new(&config.server.data_dir, &directory, challenge);
+    acme.extra_root = args.acme_root.clone();
+    let ca = if directory == rexmail_acme::LETS_ENCRYPT {
+        "Let's Encrypt".to_owned()
+    } else {
+        let host = directory
+            .trim_start_matches("https://")
+            .split(['/', ':'])
+            .next()
+            .unwrap_or(&directory);
+        format!("the certificate authority at {host}")
+    };
+
+    if !acme.has_account() {
+        if !ui.interactive && !args.agree_letsencrypt_terms {
+            line(
+                &warn(),
+                "no certificate yet: run setup in a terminal, or pass --agree-letsencrypt-terms",
+            );
+            return Ok(false);
+        }
+        let terms = match acme.terms_of_service().await {
+            Ok(t) => t,
+            Err(e) => {
+                line(&fail(), format!("cannot reach {ca}: {e:#}"));
+                return Ok(false);
+            }
+        };
+        let mut lead = ca.clone();
+        if let Some(first) = lead.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        println!("   {lead} gives out free certificates that mail apps trust.");
+        if let Some(t) = &terms {
+            println!(
+                "   To get them, you as this server's owner have to agree to its terms:\n   {}",
+                style(t).cyan()
+            );
+        }
+        let agreed = if args.agree_letsencrypt_terms {
+            line(&ok(), "you agreed with --agree-letsencrypt-terms");
+            true
+        } else {
+            ui.confirm(
+                "Have you read these terms, and do you agree to them?",
+                false,
+            )?
+        };
+        if !agreed {
+            line(
+                &warn(),
+                "no certificate; mail apps will warn until you add one or run setup again",
+            );
+            return Ok(false);
+        }
+        acme.create_account_after_owner_agreed(Some(admin))
+            .await
+            .with_context(|| format!("creating the account at {ca}"))?;
+        line(&ok(), format!("account at {ca} created for {admin}"));
+    }
+
+    enable_acme(
+        config_path,
+        (directory != rexmail_acme::LETS_ENCRYPT).then_some(directory.as_str()),
+        args.acme_challenge,
+    )?;
+    line(&ok(), "automatic certificates turned on in the config");
+
+    if acme.has_certificate() && !acme.needs_renewal(rexmail_acme::now_unix()) {
+        line(&ok(), format!("the certificate for {hostname} is current"));
+        return Ok(true);
+    }
+    println!("   getting a certificate for {hostname}, this can take a minute…");
+    match acme.issue(hostname).await {
+        Ok(()) => {
+            line(
+                &ok(),
+                format!("certificate for {hostname} saved; it renews by itself"),
+            );
+        }
+        Err(e) => {
+            line(&warn(), format!("not yet: {e:#}"));
+            for l in wrap(
+                "rexmail serve tries again every hour, so this fixes itself once the DNS \
+                 records are live and port 443 is reachable.",
+                84,
+            ) {
+                println!("       {l}");
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Turns on `tls.acme` in the config file, keeping its comments.
+fn enable_acme(
+    path: &Path,
+    directory: Option<&str>,
+    challenge: Option<std::net::SocketAddr>,
+) -> Result<()> {
+    let text = std::fs::read_to_string(path)?;
+    let cfg = Config::from_toml(&text)?;
+    if cfg.tls.acme
+        && cfg.tls.acme_directory.as_deref() == directory
+        && (challenge.is_none() || cfg.tls.acme_challenge == challenge)
+    {
+        return Ok(());
+    }
+    let mut add = String::new();
+    if !cfg.tls.acme {
+        add.push_str("acme = true                    # automatic certificates (ACME)\n");
+    }
+    if let Some(d) = directory.filter(|_| cfg.tls.acme_directory.is_none()) {
+        add.push_str(&format!("acme_directory = {}\n", serde_json::to_string(d)?));
+    }
+    if let Some(c) = challenge.filter(|_| cfg.tls.acme_challenge.is_none()) {
+        add.push_str(&format!("acme_challenge = \"{c}\"\n"));
+    }
+    let mut lines: Vec<&str> = text.lines().collect();
+    let new = match lines.iter().position(|l| l.trim() == "[tls]") {
+        Some(i) => {
+            lines.insert(i + 1, add.trim_end());
+            lines.join("\n") + "\n"
+        }
+        None => format!("{}\n[tls]\n{add}", text.trim_end()),
+    };
+    Config::from_toml(&new).context("could not turn on automatic certificates")?;
+    std::fs::write(path, new).with_context(|| format!("writing {}", path.display()))?;
     Ok(())
 }
 
@@ -606,6 +787,32 @@ fn print_manual(wanted: &[Record]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turns_on_acme_keeping_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rexmail.toml");
+        let text = config_text("mail.x.org", dir.path()).unwrap();
+        std::fs::write(&path, &text).unwrap();
+        enable_acme(&path, None, None).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.contains("# Leave both out"));
+        assert!(Config::load(&path).unwrap().tls.acme);
+        enable_acme(&path, None, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+
+        let bare = dir.path().join("bare.toml");
+        std::fs::write(&bare, "[server]\nhostname = \"mail.x.org\"\n").unwrap();
+        let addr: std::net::SocketAddr = "127.0.0.1:4443".parse().unwrap();
+        enable_acme(&bare, Some("https://ca.test/dir"), Some(addr)).unwrap();
+        let cfg = Config::load(&bare).unwrap();
+        assert!(cfg.tls.acme);
+        assert_eq!(
+            cfg.tls.acme_directory.as_deref(),
+            Some("https://ca.test/dir")
+        );
+        assert_eq!(cfg.tls.acme_challenge, Some(addr));
+    }
 
     #[test]
     fn wraps_at_spaces() {

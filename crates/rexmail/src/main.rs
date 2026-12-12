@@ -32,7 +32,7 @@ struct Cli {
 enum Command {
     /// Set up a new mail server step by step: checks, config, first
     /// account, DKIM keys and DNS records.
-    Setup(rexmail_setup::SetupArgs),
+    Setup(Box<rexmail_setup::SetupArgs>),
     /// Run the mail server.
     Serve,
     /// Check that the config file is valid.
@@ -105,7 +105,7 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<()> {
     if let Command::Setup(args) = cli.command {
-        return rexmail_setup::run(args, &cli.config).await;
+        return rexmail_setup::run(*args, &cli.config).await;
     }
     let config = Config::load(&cli.config)?;
     match cli.command {
@@ -229,8 +229,19 @@ fn print_dns(store: &Store, config: &Config, domain: &str) -> Result<()> {
 async fn serve(config: Config) -> Result<()> {
     let store = Store::open(&config.server.data_dir)
         .with_context(|| format!("opening data dir {}", config.server.data_dir.display()))?;
-    let tls = match (&config.tls.cert, &config.tls.key) {
-        (Some(cert), Some(key)) => rexmail_tls::load_acceptor(cert, key)?,
+    let tls = match (
+        &config.tls.cert,
+        &config.tls.key,
+        rexmail_acme::from_config(&config),
+    ) {
+        (Some(cert), Some(key), _) => rexmail_tls::load_acceptor(cert, key)?,
+        (_, _, Some(acme)) => {
+            let hostname = config.server.hostname.clone();
+            let live = rexmail_tls::LiveCert::new(rexmail_acme::initial_cert(&acme, &hostname)?);
+            let acceptor = live.acceptor()?;
+            tokio::spawn(rexmail_acme::keep_renewed(acme, hostname, live));
+            acceptor
+        }
         _ => {
             warn!("no TLS certificate configured: using a self-signed one; mail clients will warn");
             rexmail_tls::self_signed_acceptor(&config.server.hostname)?

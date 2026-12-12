@@ -329,11 +329,19 @@ async fn wizard_sets_up_a_server_without_questions() {
         replace_existing: false,
         non_interactive: true,
         cloudflare_api: Some(f.url.clone()),
+        // Without --agree-letsencrypt-terms no certificate is set up and
+        // Let's Encrypt is never contacted.
+        agree_letsencrypt_terms: false,
+        no_certificate: false,
+        acme_directory: None,
+        acme_root: None,
+        acme_challenge: None,
     };
     rexmail_setup::run(args.clone(), &config).await.unwrap();
 
     let cfg = rexmail_config::Config::load(&config).unwrap();
     assert_eq!(cfg.server.hostname, "mail.x.org");
+    assert!(!cfg.tls.acme);
     let store = rexmail_store::Store::open(&cfg.server.data_dir).unwrap();
     assert!(store.account_by_address("admin@x.org").unwrap().is_some());
     assert_eq!(store.dkim_keys("x.org").unwrap().len(), 2);

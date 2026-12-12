@@ -77,6 +77,17 @@ pub struct TlsConfig {
     pub cert: Option<PathBuf>,
     /// PEM private key.
     pub key: Option<PathBuf>,
+    /// Get and renew certificates automatically over ACME (Let's Encrypt
+    /// by default). Turned on by `rexmail setup` after the server's owner
+    /// agrees to the certificate authority's terms.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub acme: bool,
+    /// ACME directory URL. Let's Encrypt when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acme_directory: Option<String>,
+    /// Where to answer the TLS-ALPN-01 challenge (port 443 by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acme_challenge: Option<SocketAddr>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +188,18 @@ impl Config {
                 "tls.cert and tls.key must be set together".into(),
             ));
         }
+        if self.tls.acme && self.tls.cert.is_some() {
+            return Err(ConfigError::Invalid(
+                "use either tls.acme or tls.cert and tls.key, not both".into(),
+            ));
+        }
+        if let Some(d) = &self.tls.acme_directory
+            && !d.starts_with("https://")
+        {
+            return Err(ConfigError::Invalid(
+                "tls.acme_directory must be an https:// address".into(),
+            ));
+        }
         if self.limits.max_message_size < 1024 {
             return Err(ConfigError::Invalid(
                 "limits.max_message_size is too small".into(),
@@ -189,6 +212,20 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acme_settings() {
+        let base = "[server]\nhostname = \"mail.example.com\"\n[tls]\n";
+        let cfg = Config::from_toml(&format!("{base}acme = true\n")).unwrap();
+        assert!(cfg.tls.acme);
+        assert!(cfg.to_toml().contains("acme = true"));
+        let both = format!("{base}acme = true\ncert = \"a\"\nkey = \"b\"\n");
+        assert!(Config::from_toml(&both).is_err());
+        let http = format!("{base}acme = true\nacme_directory = \"http://ca\"\n");
+        assert!(Config::from_toml(&http).is_err());
+        let plain = Config::from_toml("[server]\nhostname = \"mail.example.com\"\n").unwrap();
+        assert!(!plain.to_toml().contains("acme"));
+    }
 
     #[test]
     fn minimal_config_gets_defaults() {

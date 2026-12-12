@@ -4,13 +4,15 @@
 //! offered.
 
 use rustls::ServerConfig;
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
 pub use rustls_pki_types::CertificateDer as Certificate;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use std::{
     io,
     path::Path,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, RwLock},
     task::{Context, Poll},
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -74,6 +76,80 @@ fn build(
         .with_single_cert(certs, key)?;
     cfg.alpn_protocols = vec![b"imap".to_vec(), b"smtp".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(cfg)))
+}
+
+/// A certificate that can be swapped while the server runs, so a renewed
+/// certificate is used for new connections without a restart.
+#[derive(Debug)]
+pub struct LiveCert(RwLock<Arc<CertifiedKey>>);
+
+impl LiveCert {
+    pub fn new(cert: Arc<CertifiedKey>) -> Arc<Self> {
+        Arc::new(LiveCert(RwLock::new(cert)))
+    }
+
+    /// Uses `cert` from now on.
+    pub fn set(&self, cert: Arc<CertifiedKey>) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = cert;
+    }
+
+    pub fn current(&self) -> Arc<CertifiedKey> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// An acceptor that always uses the current certificate.
+    pub fn acceptor(self: &Arc<Self>) -> Result<TlsAcceptor, TlsError> {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut cfg = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_cert_resolver(self.clone());
+        cfg.alpn_protocols = vec![b"imap".to_vec(), b"smtp".to_vec()];
+        Ok(TlsAcceptor::from(Arc::new(cfg)))
+    }
+}
+
+impl ResolvesServerCert for LiveCert {
+    fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.current())
+    }
+}
+
+/// Reads a certificate chain and its private key from PEM files.
+pub fn load_certified_key(cert: &Path, key: &Path) -> Result<Arc<CertifiedKey>, TlsError> {
+    let read_err = |path: &Path, e: &dyn std::fmt::Display| TlsError::Read {
+        path: path.display().to_string(),
+        msg: e.to_string(),
+    };
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert)
+        .map_err(|e| read_err(cert, &e))?
+        .collect::<Result<_, _>>()
+        .map_err(|e| read_err(cert, &e))?;
+    if certs.is_empty() {
+        return Err(read_err(cert, &"no certificate found"));
+    }
+    let key = PrivateKeyDer::from_pem_file(key).map_err(|e| read_err(key, &e))?;
+    certified(certs, key)
+}
+
+/// A self-signed certificate for `hostname`, used until a real one exists.
+pub fn self_signed_key(hostname: &str) -> Result<Arc<CertifiedKey>, TlsError> {
+    let ck = rcgen::generate_simple_self_signed(vec![hostname.to_owned()])?;
+    let key =
+        PrivateKeyDer::try_from(ck.signing_key.serialize_der()).map_err(|e| TlsError::Read {
+            path: "<generated>".into(),
+            msg: e.to_string(),
+        })?;
+    certified(vec![ck.cert.der().clone()], key)
+}
+
+fn certified(
+    certs: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<Arc<CertifiedKey>, TlsError> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let ck = CertifiedKey::from_der(certs, key, &provider)?;
+    Ok(Arc::new(ck))
 }
 
 /// A TCP connection that is either plain or wrapped in TLS.
@@ -186,6 +262,17 @@ mod tests {
     #[test]
     fn self_signed_works() {
         self_signed_acceptor("mail.example.com").unwrap();
+    }
+
+    #[test]
+    fn live_cert_swaps() {
+        let a = self_signed_key("a.example.com").unwrap();
+        let b = self_signed_key("b.example.com").unwrap();
+        let live = LiveCert::new(a.clone());
+        live.acceptor().unwrap();
+        assert_eq!(live.current().cert, a.cert);
+        live.set(b.clone());
+        assert_eq!(live.current().cert, b.cert);
     }
 
     #[tokio::test]

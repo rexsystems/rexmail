@@ -13,7 +13,11 @@ imap = "0.0.0.0:143"
 imaps = "0.0.0.0:993"
 
 [tls]
-# Leave both out to use a self-signed certificate (testing only).
+# Certificates from Let's Encrypt, renewed by themselves. Turn this on with
+# `rexmail setup`, which shows you Let's Encrypt's terms to agree to first.
+# acme = true
+# Or use your own certificate. Leave all of these out to use a self-signed
+# one (testing only).
 # cert = "/etc/rexmail/fullchain.pem"
 # key = "/etc/rexmail/privkey.pem"
 
