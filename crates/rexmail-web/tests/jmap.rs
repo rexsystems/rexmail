@@ -686,7 +686,7 @@ async fn folders_others_share_show_as_their_accounts() {
             .send()
     };
     assert_eq!(dl(blob).await.unwrap().status(), 200);
-    assert_eq!(dl(secret_blob).await.unwrap().status(), 404);
+    assert_eq!(dl(secret_blob.clone()).await.unwrap().status(), 404);
 
     // Marking read is allowed; flagging, deleting and new folders aren't.
     let set = ana
@@ -721,6 +721,26 @@ async fn folders_others_share_show_as_their_accounts() {
     let m = st.messages(inbox.id).unwrap();
     assert!(m[0].flags.iter().any(|f| f == "\\Seen"));
     assert!(!m[0].flags.iter().any(|f| f == "\\Flagged"));
+
+    // New mail goes in through the owner's own account, even with the
+    // right to add mail, so nobody can pull in the owner's other mail by
+    // its blob id.
+    st.share_mailbox(mihai_id, "INBOX", "ana@example.com", "lrsi")
+        .unwrap();
+    let set = ana
+        .on(
+            &shared,
+            "Email/set",
+            json!({ "create": { "n": {
+                "mailboxIds": { list[0]["id"].as_str().unwrap(): true },
+                "subject": "copy",
+                "attachments": [{ "blobId": &secret_blob, "type": "message/rfc822" }],
+            } } }),
+        )
+        .await;
+    assert_eq!(set[1]["notCreated"]["n"]["type"], "forbidden", "{set}");
+    st.share_mailbox(mihai_id, "INBOX", "ana@example.com", "lrs")
+        .unwrap();
 
     // Sending, identities and changes since an old state stay with the owner.
     let r = ana.on(&shared, "Identity/get", json!({})).await;

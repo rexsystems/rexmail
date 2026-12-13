@@ -1,6 +1,6 @@
 //! Email/set and Email/import: drafts, flags, moves and deletes.
 
-use super::email::{flag_of, read_blob, valid_keyword};
+use super::email::{call_blob, flag_of, valid_keyword};
 use super::{
     Call, MethodError, MethodResult, SetResult, check_state, email_id, parse_id, set_args,
     set_error, thread_id,
@@ -527,7 +527,7 @@ fn build(call: &Call<'_>, obj: &Map<String, Value>) -> MethodResult<Result<Vec<u
                 )));
             };
             let blob = call.resolve(blob).unwrap_or(blob);
-            let Some((data, info)) = read_blob(call.st(), call.account(), blob)? else {
+            let Some((data, info)) = call_blob(call, blob)? else {
                 return Ok(Err(json!({
                     "type": "blobNotFound",
                     "notFound": [blob],
@@ -699,7 +699,7 @@ pub(crate) fn import(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodRe
             continue;
         };
         let blob = call.resolve(blob).unwrap_or(blob).to_owned();
-        let Some((raw, _)) = read_blob(call.st(), call.account(), &blob)? else {
+        let Some((raw, _)) = call_blob(call, &blob)? else {
             not_created.insert(
                 cid.clone(),
                 json!({ "type": "blobNotFound", "notFound": [blob] }),

@@ -118,15 +118,24 @@ fn has_keyword(flags: &[String], keyword: &str) -> bool {
 /// A blob's bytes and, for one part of a message, its type and name.
 pub(crate) type BlobData = (Vec<u8>, Option<(String, Option<String>)>);
 
-/// Reads a blob the account may see: a whole message (`<hash>`) or one
-/// part of it, decoded (`<hash>_<part>`). Gives the bytes and, for a
-/// part, its type and name.
-pub(crate) fn read_blob(st: &Store, account: i64, blob_id: &str) -> MethodResult<Option<BlobData>> {
-    read_blob_of(st, account, account, blob_id)
+/// A blob the signed-in account may use in the current method: its own
+/// (messages and uploads), or, in another person's account, a message in
+/// a folder that person shares with it. Never the rest of their mail.
+pub(crate) fn call_blob(call: &Call<'_>, blob_id: &str) -> MethodResult<Option<BlobData>> {
+    let me = call.user.id;
+    if let Some(b) = read_blob_of(call.st(), me, me, blob_id)? {
+        return Ok(Some(b));
+    }
+    if call.account() == me {
+        return Ok(None);
+    }
+    read_blob_of(call.st(), me, call.account(), blob_id)
 }
 
-/// Like `read_blob`, for a blob of `owner`'s: the signed-in `account`'s
-/// own, or a message in a folder `owner` shares with it.
+/// Reads a blob of `owner`'s that the signed-in `account` may see (its
+/// own, or a message in a folder `owner` shares with it): a whole message
+/// (`<hash>`) or one part of it, decoded (`<hash>_<part>`). Gives the
+/// bytes and, for a part, its type and name.
 pub(crate) fn read_blob_of(
     st: &Store,
     account: i64,
@@ -585,7 +594,7 @@ pub(crate) fn parse(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodRes
     let mut not_parsable = Vec::new();
     let mut not_found = Vec::new();
     for b in blob_ids {
-        match read_blob(call.st(), call.account(), &b)? {
+        match call_blob(call, &b)? {
             None => not_found.push(b),
             Some((raw, info)) => {
                 let is_message = info
