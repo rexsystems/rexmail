@@ -3053,6 +3053,7 @@ dependencies = [
  "hex",
  "percent-encoding",
  "reqwest",
+ "rexmail-dav",
  "rexmail-store",
  "rexmail-vault",
  "rusqlite",

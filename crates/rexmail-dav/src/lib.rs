@@ -23,6 +23,7 @@
 //!   `/dav/`, which answers with the signed-in principal; a PROPFIND on
 //!   `/` does too, for clients that start there.
 
+pub mod backup;
 pub mod calendar;
 pub mod db;
 pub mod filter;

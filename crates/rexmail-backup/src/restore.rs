@@ -602,6 +602,7 @@ fn restore_items_in(
     let mut needed: BTreeSet<String> = BTreeSet::new();
     let mut have: BTreeSet<String> = BTreeSet::new();
     let mut report = Report::default();
+    let mut server_dav = false;
 
     // Settles what to restore once the data is known, before any message
     // file is written: a conflict is found before anything changes.
@@ -676,6 +677,11 @@ fn restore_items_in(
                     only = o;
                     needed = n;
                 }
+                "db/dav.db" if h.kind.is_server() => {
+                    let mut f = create_private(&work.join("dav.db"))?;
+                    extract(&mut r.entries, &e, &mut f)?;
+                    server_dav = true;
+                }
                 "report.json" => report = parse(&mut r, &e)?,
                 _ => r.entries.skip(&e)?,
             }
@@ -700,7 +706,13 @@ fn restore_items_in(
     }
     let mut conn = rusqlite::Connection::open(data_dir.join("rexmail.db"))?;
     conn.busy_timeout(std::time::Duration::from_secs(30))?;
+    if server_dav {
+        schema::integrity_check(&work.join("dav.db"))?;
+        export::add_dav(&mut ex, work)?;
+    }
     let mut rep = export::import(store, &mut conn, &ex, mode, only.as_deref())?;
+    drop(conn);
+    export::import_dav(store, data_dir, &ex, &mut rep)?;
     rep.warnings.extend(warnings);
     Ok(rep)
 }

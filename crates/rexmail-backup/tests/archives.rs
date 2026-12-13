@@ -324,3 +324,195 @@ fn damaged_archives_change_nothing() {
     // Nothing half-restored was left in place.
     assert!(!target.join("rexmail.db").exists());
 }
+
+#[test]
+fn calendars_and_contacts_come_back_with_their_mailbox() {
+    use rexmail_dav::db::{CollectionPatch, Db, Kind, NewObject, Owner};
+    let (dir, store) = server();
+    let dav = Db::open(dir.path()).unwrap();
+    let owner_of = |who: &str| {
+        let a = store.account_by_address(who).unwrap().unwrap();
+        Owner {
+            id: a.id,
+            address: a.address,
+        }
+    };
+    let event = |uid: &str| NewObject {
+        name: format!("{uid}.ics"),
+        uid: uid.into(),
+        component: "VEVENT".into(),
+        data: format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:20270101T100000Z\r\nSUMMARY:{uid}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        ),
+        ..Default::default()
+    };
+    let bob = owner_of("bob@example.com");
+    let alice = owner_of("alice@example.com");
+    let patch = CollectionPatch {
+        displayname: Some("Work".into()),
+        color: Some("#336699".into()),
+        ..Default::default()
+    };
+    let cal = dav
+        .create_collection(&bob, Kind::Calendar, "work", &patch)
+        .unwrap();
+    dav.put_object(cal.id, bob.id, &event("ev1"), None).unwrap();
+    dav.set_props(
+        cal.id,
+        &[(
+            "urn:x".into(),
+            "note".into(),
+            Some("<x:note>hi</x:note>".into()),
+        )],
+    )
+    .unwrap();
+    dav.set_share(cal.id, &alice, false).unwrap();
+    let book = dav
+        .create_collection(
+            &bob,
+            Kind::AddressBook,
+            "contacts",
+            &CollectionPatch::default(),
+        )
+        .unwrap();
+    let card = NewObject {
+        name: "c1.vcf".into(),
+        uid: "c1".into(),
+        data: "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:c1\r\nFN:Carol\r\nEND:VCARD\r\n".into(),
+        ..Default::default()
+    };
+    dav.put_object(book.id, bob.id, &card, None).unwrap();
+
+    let out = tempfile::tempdir().unwrap();
+    let full = out.path().join("full.rxb");
+    archive::write_server(&source(dir.path(), None), &full, PASS, kdf(), None, &|_| {
+        false
+    })
+    .unwrap();
+    let mbox = out.path().join("bob.rxb");
+    archive::write_items(
+        dir.path(),
+        &Scope::Accounts(vec!["bob@example.com".into()]),
+        &mbox,
+        PASS,
+        kdf(),
+        "mail.example.com",
+    )
+    .unwrap();
+
+    let names = |o: &Owner, kind: Kind, slug: &str| -> Vec<String> {
+        let c = dav.collection(o, kind, slug).unwrap().unwrap();
+        dav.objects(c.id)
+            .unwrap()
+            .into_iter()
+            .map(|x| x.uid)
+            .collect()
+    };
+    let gone = |store: &Store, dav: &Db| {
+        store.delete_account("bob@example.com").unwrap();
+        let live: Vec<Owner> = ["alice@example.com"]
+            .iter()
+            .map(|a| {
+                let x = store.account_by_address(a).unwrap().unwrap();
+                Owner {
+                    id: x.id,
+                    address: x.address,
+                }
+            })
+            .collect();
+        dav.sweep_owners(&live).unwrap();
+    };
+
+    // From bob's own archive, after bob was deleted.
+    gone(&store, &dav);
+    let chain = restore::chain(&mbox, &restore::find_in_dir(out.path())).unwrap();
+    let rep = restore::restore_items(&chain, PASS, &store, dir.path(), None, Mode::New).unwrap();
+    assert_eq!(rep.dav_items, 2);
+    let bob = owner_of("bob@example.com");
+    assert_eq!(names(&bob, Kind::Calendar, "work"), vec!["ev1"]);
+    assert_eq!(names(&bob, Kind::AddressBook, "contacts"), vec!["c1"]);
+    let cal = dav
+        .collection(&bob, Kind::Calendar, "work")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (cal.displayname.as_str(), cal.color.as_str()),
+        ("Work", "#336699")
+    );
+    assert_eq!(dav.props(cal.id).unwrap().len(), 1);
+    let shares = dav.shares(cal.id).unwrap();
+    assert_eq!(shares.len(), 1);
+    assert_eq!(shares[0].with, alice);
+    assert_eq!(
+        dav.shared_with(&alice, Kind::Calendar).unwrap().len(),
+        1,
+        "alice sees bob's calendar again"
+    );
+
+    // Merge keeps what changed since and brings back what was lost.
+    dav.delete_object(cal.id, "ev1.ics", None).unwrap();
+    dav.put_object(cal.id, bob.id, &event("ev3"), None).unwrap();
+    let rep = restore::restore_items(&chain, PASS, &store, dir.path(), None, Mode::Merge).unwrap();
+    assert_eq!(rep.dav_items, 1);
+    let mut got = names(&bob, Kind::Calendar, "work");
+    got.sort();
+    assert_eq!(got, vec!["ev1", "ev3"]);
+
+    // Replace makes it the backed-up state, and old sync tokens stop working.
+    let before = dav
+        .collection(&bob, Kind::Calendar, "work")
+        .unwrap()
+        .unwrap();
+    let extra = dav
+        .create_collection(&bob, Kind::Calendar, "later", &CollectionPatch::default())
+        .unwrap();
+    restore::restore_items(&chain, PASS, &store, dir.path(), None, Mode::Replace).unwrap();
+    let bob = owner_of("bob@example.com");
+    assert_eq!(names(&bob, Kind::Calendar, "work"), vec!["ev1"]);
+    let after = dav
+        .collection(&bob, Kind::Calendar, "work")
+        .unwrap()
+        .unwrap();
+    assert!(after.revision > before.revision);
+    assert_eq!(after.min_revision, after.revision);
+    assert!(dav.collection_by_id(extra.id).unwrap().is_none());
+
+    // From the whole-server backup, picking bob.
+    gone(&store, &dav);
+    let chain = restore::chain(&full, &restore::find_in_dir(out.path())).unwrap();
+    restore::restore_items(
+        &chain,
+        PASS,
+        &store,
+        dir.path(),
+        Some(&Scope::Accounts(vec!["bob@example.com".into()])),
+        Mode::New,
+    )
+    .unwrap();
+    let bob = owner_of("bob@example.com");
+    assert_eq!(names(&bob, Kind::Calendar, "work"), vec!["ev1"]);
+    assert_eq!(names(&bob, Kind::AddressBook, "contacts"), vec!["c1"]);
+
+    // And onto another server.
+    let other = tempfile::tempdir().unwrap();
+    let store2 = Store::open(other.path()).unwrap();
+    let chain = restore::chain(&mbox, &restore::find_in_dir(out.path())).unwrap();
+    restore::restore_items(&chain, PASS, &store2, other.path(), None, Mode::New).unwrap();
+    let dav2 = Db::open(other.path()).unwrap();
+    let a = store2
+        .account_by_address("bob@example.com")
+        .unwrap()
+        .unwrap();
+    let c = dav2
+        .collection(
+            &Owner {
+                id: a.id,
+                address: a.address,
+            },
+            Kind::AddressBook,
+            "contacts",
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(dav2.objects(c.id).unwrap().len(), 1);
+}

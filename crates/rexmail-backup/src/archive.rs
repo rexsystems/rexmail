@@ -420,7 +420,8 @@ pub fn write_items(
 ) -> Result<Written> {
     let mut conn = rusqlite::Connection::open(data_dir.join("rexmail.db"))?;
     conn.busy_timeout(std::time::Duration::from_secs(30))?;
-    let e = export::export(&mut conn, scope)?;
+    let mut e = export::export(&mut conn, scope)?;
+    export::add_dav(&mut e, data_dir)?;
     let res = write_export(
         &e,
         |id| Ok(fs::File::open(blob_path(data_dir, id)).ok()),

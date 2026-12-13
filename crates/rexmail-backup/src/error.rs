@@ -26,6 +26,8 @@ pub enum BackupError {
     Db(#[from] rusqlite::Error),
     #[error("store: {0}")]
     Store(#[from] rexmail_store::StoreError),
+    #[error("calendars and contacts: {0}")]
+    Dav(#[from] rexmail_dav::db::DbError),
     #[error("{0}")]
     Vault(#[from] rexmail_vault::VaultError),
 }

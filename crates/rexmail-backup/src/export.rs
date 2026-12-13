@@ -49,6 +49,10 @@ pub struct Export {
     pub schema_version: i64,
     pub domains: Vec<DomainData>,
     pub accounts: Vec<AccountData>,
+    /// Calendars and contacts of the accounts. Backups made before these
+    /// were carried have none, and a restore then leaves them alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dav: Vec<rexmail_dav::backup::DavData>,
 }
 
 /// What to back up.
@@ -278,7 +282,59 @@ pub fn export(conn: &mut Connection, scope: &Scope) -> Result<Export> {
         schema_version: version,
         domains,
         accounts,
+        dav: Vec::new(),
     })
+}
+
+/// Adds the calendars and contacts of `e`'s accounts from the `dav.db`
+/// in `data_dir`.
+pub fn add_dav(e: &mut Export, data_dir: &std::path::Path) -> Result<()> {
+    let addresses: Vec<String> = e.accounts.iter().map(|a| a.address.clone()).collect();
+    e.dav = rexmail_dav::backup::export(data_dir, &addresses)?;
+    Ok(())
+}
+
+/// Puts back the calendars and contacts of the accounts `import` restored
+/// or merged.
+pub fn import_dav(
+    store: &Store,
+    data_dir: &std::path::Path,
+    e: &Export,
+    report: &mut ImportReport,
+) -> Result<()> {
+    use rexmail_dav::backup::Restore;
+    let lookup = |a: &str| -> Option<(i64, String)> {
+        let a = rexmail_store::normalize_address(a).ok()?;
+        store
+            .account_by_address(&a)
+            .ok()
+            .flatten()
+            .map(|x| (x.id, x.address))
+    };
+    for d in &e.dav {
+        let how = if report
+            .accounts_merged
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&d.address))
+        {
+            Restore::Merge
+        } else if report
+            .accounts_restored
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&d.address))
+        {
+            Restore::Replace
+        } else {
+            continue;
+        };
+        let Some((id, address)) = lookup(&d.address) else {
+            continue;
+        };
+        let owner = rexmail_dav::db::Owner { id, address };
+        let done = rexmail_dav::backup::import(data_dir, &owner, d, how, &lookup)?;
+        report.dav_items += done.objects as u64;
+    }
+    Ok(())
 }
 
 /// What to do with an account that already exists.
@@ -310,6 +366,8 @@ pub struct ImportReport {
     pub messages: u64,
     pub messages_merged: u64,
     pub rows_skipped: u64,
+    /// Calendar entries, tasks and contacts put back.
+    pub dav_items: u64,
     pub warnings: Vec<String>,
 }
 

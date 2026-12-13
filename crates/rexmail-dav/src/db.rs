@@ -280,7 +280,12 @@ fn row_object(r: &rusqlite::Row<'_>) -> rusqlite::Result<Object> {
 }
 
 /// Bumps a collection's revision and records that `name` changed.
-fn touch(tx: &Transaction<'_>, collection_id: i64, name: &str, deleted: bool) -> Result<i64> {
+pub(crate) fn touch(
+    tx: &Transaction<'_>,
+    collection_id: i64,
+    name: &str,
+    deleted: bool,
+) -> Result<i64> {
     let rev: i64 = tx.query_row(
         "UPDATE collections SET revision = revision + 1 WHERE id = ?1 RETURNING revision",
         [collection_id],
@@ -340,7 +345,7 @@ impl Db {
         })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|p| p.into_inner())
     }
 
