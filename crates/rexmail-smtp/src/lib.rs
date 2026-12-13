@@ -17,7 +17,7 @@ pub use address::{Path, parse_path};
 
 use rexmail_auth::{Authenticator, LoginResult, decode_b64_line, decode_sasl_plain};
 use rexmail_delivery::{Delivery, Recipient, Route, Source, SubmitError};
-use rexmail_store::{DeliveryStatus, Direction, LoggedDelivery, Store, domain_of};
+use rexmail_store::{DeliveryStatus, Direction, LoggedDelivery, Store, domain_of, now};
 use rexmail_tls::{MaybeTls, TlsAcceptor, read_line_limited};
 use std::{
     io,
@@ -151,6 +151,10 @@ struct Session {
     /// The size the sender gave with MAIL FROM, or 0.
     size: u64,
     rcpts: Vec<Recipient>,
+    /// The addresses of `rcpts`, as given.
+    rcpt_addrs: Vec<String>,
+    /// When to send the message, from HOLDFOR or HOLDUNTIL (RFC 4865).
+    hold_until: Option<i64>,
     errors: u32,
 }
 
@@ -159,7 +163,25 @@ impl Session {
         self.mail_from = None;
         self.size = 0;
         self.rcpts.clear();
+        self.rcpt_addrs.clear();
+        self.hold_until = None;
     }
+}
+
+/// The send time a HOLDFOR or HOLDUNTIL value asks for, if it's valid
+/// and within the furthest a message may be held.
+fn hold_time(key: &str, value: Option<&str>, t: i64) -> Option<i64> {
+    let v = value?;
+    let at = match key {
+        "HOLDFOR" => {
+            if v.is_empty() || v.len() > 9 || !v.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            t + v.parse::<i64>().ok()?
+        }
+        _ => rexmail_store::time::parse_utc_date(v)?,
+    };
+    (at <= t + rexmail_store::MAX_SCHEDULE_AHEAD).then_some(at)
 }
 
 type Conn = BufReader<MaybeTls>;
@@ -214,6 +236,8 @@ pub async fn handle(
         mail_from: None,
         size: 0,
         rcpts: Vec::new(),
+        rcpt_addrs: Vec::new(),
+        hold_until: None,
         errors: 0,
     };
 
@@ -350,6 +374,14 @@ fn ehlo_lines(ctx: &SmtpContext, s: &Session, tls: bool) -> Vec<String> {
     }
     if s.mode.is_submission() && tls && s.auth.is_none() {
         l.push("AUTH PLAIN LOGIN".into());
+    }
+    // Holding mail to send later is for submission only (RFC 4865).
+    if s.mode.is_submission() {
+        let max = rexmail_store::MAX_SCHEDULE_AHEAD;
+        l.push(format!(
+            "FUTURERELEASE {max} {}",
+            rexmail_store::time::utc_date(now() + max)
+        ));
     }
     l
 }
@@ -511,8 +543,20 @@ async fn cmd_mail(
         }
     };
     let mut size = 0;
+    let mut hold = None;
     for (k, v) in &path.params {
         match k.as_str() {
+            "HOLDFOR" | "HOLDUNTIL" if s.mode.is_submission() => {
+                if hold.is_some() {
+                    return send(conn, "501 5.5.4 Give one of HOLDFOR and HOLDUNTIL").await;
+                }
+                match hold_time(k, v.as_deref(), now()) {
+                    Some(at) => hold = Some(at),
+                    None => {
+                        return send(conn, &format!("501 5.5.4 Bad {k} value")).await;
+                    }
+                }
+            }
             "SIZE" => match v.as_deref().and_then(|v| v.parse::<usize>().ok()) {
                 Some(n) if n > ctx.max_message_size => {
                     return send(conn, "552 5.3.4 Message too big").await;
@@ -544,6 +588,7 @@ async fn cmd_mail(
     }
     s.mail_from = Some(path.address);
     s.size = size;
+    s.hold_until = hold;
     send(conn, "250 2.1.0 OK").await
 }
 
@@ -628,6 +673,7 @@ async fn cmd_rcpt(
                 .await
                 .unwrap_or(Recipient::Local(account_id));
             s.rcpts.push(rcpt);
+            s.rcpt_addrs.push(addr);
             send(conn, "250 2.1.5 OK").await
         }
         Ok(Route::NoSuchUser) => {
@@ -638,7 +684,7 @@ async fn cmd_rcpt(
         }
         Ok(Route::Remote) if s.mode.is_submission() && s.auth.is_some() => {
             let mut rcpts = s.rcpts.clone();
-            rcpts.push(Recipient::Remote(addr));
+            rcpts.push(Recipient::Remote(addr.clone()));
             let account_id = s.auth.as_ref().map_or(0, |a| a.0);
             let n = rexmail_delivery::remote_count(&rcpts);
             let hit = ctx
@@ -653,6 +699,7 @@ async fn cmd_rcpt(
                 return send(conn, &format!("451 4.7.1 {}", capitalize(&hit.to_string()))).await;
             }
             s.rcpts = rcpts;
+            s.rcpt_addrs.push(addr);
             send(conn, "250 2.1.5 OK").await
         }
         Ok(Route::Remote) => {
@@ -660,6 +707,65 @@ async fn cmd_rcpt(
             let why = "relay access denied";
             log_refused(ctx, s, &from, &to, DeliveryStatus::Rejected, why).await;
             send(conn, "554 5.7.1 Relay access denied").await
+        }
+    }
+}
+
+/// Holds a submitted message to send later, as HOLDFOR or HOLDUNTIL
+/// asked. It goes out like mail scheduled in the webmail.
+#[allow(clippy::too_many_arguments)]
+async fn hold_message(
+    conn: &mut Conn,
+    ctx: &SmtpContext,
+    s: &Session,
+    account_id: i64,
+    mail_from: &str,
+    rcpts: Vec<Recipient>,
+    rcpt_addrs: Vec<String>,
+    body: Vec<u8>,
+    at: i64,
+) -> io::Result<()> {
+    // A time that passed while the message came in sends it right away.
+    let at = at.max(now() + 1);
+    let res = ctx
+        .delivery
+        .schedule(account_id, rcpt_addrs, body, "ESMTPSA", false, at)
+        .await;
+    match res {
+        Ok(held) => {
+            info!(
+                session = s.id,
+                id = held.id,
+                send_at = at,
+                "message held to send later"
+            );
+            send(
+                conn,
+                &format!(
+                    "250 2.0.0 OK: held until {}",
+                    rexmail_store::time::utc_date(held.send_at)
+                ),
+            )
+            .await
+        }
+        Err(SubmitError::FromNotAllowed) => {
+            let why = "the From header shows an address the account may not send as";
+            log_refused(ctx, s, mail_from, &rcpts, DeliveryStatus::Rejected, why).await;
+            send(
+                conn,
+                "550 5.7.1 The From header must show an address you may send as",
+            )
+            .await
+        }
+        Err(SubmitError::Store(rexmail_store::StoreError::Invalid(m))) => {
+            log_refused(ctx, s, mail_from, &rcpts, DeliveryStatus::Rejected, &m).await;
+            send(conn, &format!("552 5.3.4 {}", capitalize(&m))).await
+        }
+        Err(e) => {
+            warn!(session = s.id, "cannot hold the message: {e}");
+            let why = "temporary server error";
+            log_refused(ctx, s, mail_from, &rcpts, DeliveryStatus::Deferred, why).await;
+            send(conn, "451 4.3.0 Temporary server error, try again later").await
         }
     }
 }
@@ -873,6 +979,8 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
 
     let mail_from = s.mail_from.clone().unwrap_or_default();
     let rcpts = std::mem::take(&mut s.rcpts);
+    let rcpt_addrs = std::mem::take(&mut s.rcpt_addrs);
+    let hold_until = s.hold_until;
     s.reset_transaction();
     if too_big {
         let why = "the message is too big";
@@ -908,6 +1016,21 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
                 "virus scan failed, taking the message unscanned: {e}"
             ),
         }
+    }
+
+    if let (Some(at), Some((account_id, _))) = (hold_until, &s.auth) {
+        return hold_message(
+            conn,
+            ctx,
+            s,
+            *account_id,
+            &mail_from,
+            rcpts,
+            rcpt_addrs,
+            body,
+            at,
+        )
+        .await;
     }
 
     let tls = conn.get_ref().is_tls();

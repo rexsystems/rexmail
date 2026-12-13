@@ -26,7 +26,7 @@ options. rexmail aims for:
 | Area | State |
 | --- | --- |
 | SMTP inbound (port 25) | ✅ local delivery, aliases, size limits, STARTTLS, relay protection |
-| SMTP submission (587 / 465) | ✅ STARTTLS and implicit TLS, AUTH PLAIN/LOGIN, send-as checks on MAIL FROM and the From header, outbound queue |
+| SMTP submission (587 / 465) | ✅ STARTTLS and implicit TLS, AUTH PLAIN/LOGIN, send-as checks on MAIL FROM and the From header, outbound queue, mail held to send later with `HOLDFOR` or `HOLDUNTIL` (FUTURERELEASE, RFC 4865) |
 | Outbound delivery | ✅ MX lookup (null MX, implicit MX), opportunistic STARTTLS, retries for 5 days, bounces |
 | IMAP (143 / 993) | ✅ IMAP4rev1 with STARTTLS and implicit TLS, LOGIN / AUTHENTICATE PLAIN (TLS only), folders with special-use, FETCH (envelope, body structure, sections), SEARCH, STORE, COPY, MOVE, UIDPLUS, IDLE, LITERAL+, QUOTA, ACL (RFC 4314) with folders shared to other accounts under `Shared/<owner>/` |
 | Storage | ✅ SQLite metadata + deduplicated, zstd-compressed message files |

@@ -977,3 +977,76 @@ async fn viruses_are_refused_and_a_missing_scanner_holds_mail() {
     let inbox = e.store.mailbox(alice.id, "INBOX").unwrap().unwrap();
     assert_eq!(e.store.messages(inbox.id).unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn submission_can_hold_mail_for_later() {
+    let e = env();
+    let addr = start(e.ctx.clone(), Mode::Submission).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    let ehlo = c.cmd("EHLO client").await;
+    assert!(ehlo.contains("FUTURERELEASE 31622400 "), "{ehlo}");
+    assert!(c.cmd("STARTTLS").await.starts_with("220"));
+    let tls = tls_connector(&e.cert)
+        .connect("mail.example.com".try_into().unwrap(), c.io.into_inner())
+        .await
+        .unwrap();
+    let mut c = Client {
+        io: BufReader::new(tls),
+    };
+    c.cmd("EHLO client").await;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let login = STANDARD.encode(format!("\0alice@example.com\0{PASSWORD}"));
+    assert!(
+        c.cmd(&format!("AUTH PLAIN {login}"))
+            .await
+            .starts_with("235")
+    );
+
+    for bad in [
+        "HOLDFOR=abc",
+        "HOLDFOR=99999999",
+        "HOLDUNTIL=2026-13-01T00:00:00Z",
+        "HOLDFOR=60 HOLDUNTIL=2030-01-01T00:00:00Z",
+    ] {
+        let r = c.cmd(&format!("MAIL FROM:<alice@example.com> {bad}")).await;
+        assert!(r.starts_with("501 5.5.4"), "{bad}: {r}");
+    }
+
+    let r = c.cmd("MAIL FROM:<alice@example.com> HOLDFOR=3600").await;
+    assert!(r.starts_with("250"), "{r}");
+    assert!(c.cmd("RCPT TO:<bob@example.com>").await.starts_with("250"));
+    assert!(c.cmd("RCPT TO:<x@remote.example>").await.starts_with("250"));
+    assert!(c.cmd("DATA").await.starts_with("354"));
+    let r = c
+        .cmd("From: alice@example.com\r\nSubject: later\r\n\r\nbody\r\n.")
+        .await;
+    assert!(r.starts_with("250 2.0.0 OK: held until "), "{r}");
+
+    // Nothing went yet: it waits with the mail scheduled in the webmail.
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    let held = e.store.scheduled_for(alice.id).unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].subject, "later");
+    assert_eq!(held[0].rcpts, vec!["bob@example.com", "x@remote.example"]);
+    let t = rexmail_store::now();
+    assert!((t + 3590..=t + 3610).contains(&held[0].send_at));
+    assert_eq!(e.store.queue_len().unwrap(), 0);
+
+    // Mail from other servers can't ask for it.
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    let ehlo = c.cmd("EHLO client").await;
+    assert!(!ehlo.contains("FUTURERELEASE"), "{ehlo}");
+    let r = c.cmd("MAIL FROM:<a@remote.example> HOLDFOR=60").await;
+    assert!(r.starts_with("555"), "{r}");
+}
