@@ -46,7 +46,8 @@ pub enum Recipient {
     /// An account on this server.
     Local(i64),
     /// An account on this server, reached at a tagged address
-    /// (`name+tag@`) whose domain files or marks such mail.
+    /// (`name+tag@`) whose domain accepts such mail. Sieve sees the tag
+    /// as the recipient's `:detail`; some modes also file or mark it.
     Tagged(i64, String, PlusMode),
     /// An address somewhere else.
     Remote(String),
@@ -194,18 +195,13 @@ pub fn route(st: &Store, address: &str) -> rexmail_store::Result<Route> {
 }
 
 /// The recipient for an address that `route` found at account `id`,
-/// with the tag it carried when its domain files or marks tagged mail.
+/// with the tag it carried when its domain accepts tagged mail.
 pub fn local_recipient(st: &Store, address: &str, id: i64) -> rexmail_store::Result<Recipient> {
     Ok(match st.resolve_detail(address)? {
-        Some(r)
-            if r.account_id == id
-                && matches!(r.plus_mode, PlusMode::Folder | PlusMode::Subject) =>
-        {
-            match r.tag {
-                Some(tag) => Recipient::Tagged(id, tag, r.plus_mode),
-                None => Recipient::Local(id),
-            }
-        }
+        Some(r) if r.account_id == id && r.plus_mode != PlusMode::Off => match r.tag {
+            Some(tag) => Recipient::Tagged(id, tag, r.plus_mode),
+            None => Recipient::Local(id),
+        },
         _ => Recipient::Local(id),
     })
 }
@@ -458,6 +454,7 @@ impl Delivery {
                     spam,
                     depth,
                     folder.as_deref(),
+                    tag.map(|(t, _)| t),
                 )?;
                 log(id, status, &detail);
                 self.warn_about_quota(st, id)?;
@@ -622,6 +619,7 @@ impl Delivery {
         spam: Option<&SpamCheck>,
         depth: u8,
         tag_folder: Option<&str>,
+        tag: Option<&str>,
     ) -> rexmail_store::Result<(DeliveryStatus, String)> {
         let size = local.len() as u32;
         let Some(info) = st.account_info(account_id)? else {
@@ -638,6 +636,7 @@ impl Delivery {
                 address: &info.address,
                 display_name: &info.display_name,
                 addresses: &addresses,
+                detail: tag,
                 mail_from,
                 message: local,
                 spam_score: spam.map(|s| s.score),
@@ -1164,6 +1163,26 @@ mod tests {
         let out = String::from_utf8(st.read_blob(&q[0].blob).unwrap()).unwrap();
         assert!(out.contains("DKIM-Signature"));
         assert!(out.ends_with("hello\r\n\r\nExample Ltd\r\n"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn sieve_sees_the_tag_of_the_address() {
+        let (_d, dl, _a, b) = setup();
+        let st = &dl.store;
+        let mut o = st.domain_options("example.com").unwrap();
+        o.plus_mode = PlusMode::Inbox;
+        st.set_domain_options(&o).unwrap();
+        let script = r#"require ["envelope", "subaddress", "fileinto", "mailbox", "variables"];
+if envelope :detail :matches "to" "?*" { fileinto :create "${0}"; }
+"#;
+        rexmail_rules::check(script).unwrap();
+        st.put_sieve_script(b, "main", script).unwrap();
+        st.set_active_sieve(b, Some("main")).unwrap();
+
+        inbound(&dl, "bob+receipts@example.com").unwrap();
+        assert_eq!(inbox_texts(st, b, "receipts").len(), 1);
+        inbound(&dl, "bob@example.com").unwrap();
+        assert_eq!(inbox_texts(st, b, "INBOX").len(), 1);
     }
 
     #[tokio::test]

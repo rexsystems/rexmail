@@ -17,6 +17,7 @@ fn incoming<'a>(addresses: &'a [String], message: &'a [u8], spammy: bool) -> Inc
         address: "ana@example.com",
         display_name: "Ana",
         addresses,
+        detail: None,
         mail_from: "bob@example.org",
         message,
         spam_score: Some(if spammy { 9.0 } else { 0.5 }),
@@ -199,5 +200,34 @@ fn a_broken_or_greedy_script_keeps_the_message() {
         p.send.len() <= rexmail_store::MAX_FORWARDS,
         "{} sends",
         p.send.len()
+    );
+}
+
+#[test]
+fn scripts_see_the_tag_of_the_address() {
+    let (_d, st, a) = setup();
+    let script = r#"require ["envelope", "subaddress", "fileinto", "mailbox", "variables"];
+if envelope :user "to" "ana" {
+    if envelope :detail :matches "to" "?*" { fileinto :create "Lists/${0}"; }
+}
+"#;
+    check(script).unwrap();
+    st.put_sieve_script(a, "main", script).unwrap();
+    st.set_active_sieve(a, Some("main")).unwrap();
+    let addrs = vec!["ana@example.com".to_string()];
+    let rules = Rules::new("mx.example.com");
+
+    let mut m = incoming(&addrs, MSG, false);
+    m.account_id = a;
+    assert_eq!(rules.plan(&st, &m).keep, vec![inbox()]);
+
+    m.detail = Some("news");
+    assert_eq!(
+        rules.plan(&st, &m).keep,
+        vec![Filing {
+            folder: Some("Lists/news".into()),
+            flags: vec![],
+            create: true
+        }]
     );
 }

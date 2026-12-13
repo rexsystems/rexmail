@@ -67,6 +67,14 @@ fn runtime(hostname: &str) -> Runtime {
         .with_env_variable("version", env!("CARGO_PKG_VERSION"))
 }
 
+/// The account's address with the tag the message came with, if any.
+fn envelope_to(address: &str, detail: Option<&str>) -> String {
+    match (detail, address.rsplit_once('@')) {
+        (Some(d), Some((local, domain))) if !d.is_empty() => format!("{local}+{d}@{domain}"),
+        _ => address.to_owned(),
+    }
+}
+
 fn compiler() -> Compiler {
     Compiler::new()
         .with_max_script_size(rexmail_store::MAX_SCRIPT_BYTES)
@@ -193,6 +201,9 @@ pub struct Incoming<'a> {
     pub display_name: &'a str,
     /// Every address the account receives at, its own first.
     pub addresses: &'a [String],
+    /// The tag of a `name+tag@` address the message came to, which
+    /// scripts see with `envelope :detail "to"`.
+    pub detail: Option<&'a str>,
     /// The envelope sender; empty for bounces.
     pub mail_from: &'a str,
     pub message: &'a [u8],
@@ -284,7 +295,7 @@ impl Rules {
         if !m.mail_from.is_empty() {
             ctx.set_envelope(Envelope::From, m.mail_from);
         }
-        ctx.set_envelope(Envelope::To, m.address);
+        ctx.set_envelope(Envelope::To, envelope_to(m.address, m.detail));
         ctx.set_user_address(m.address);
         if !m.display_name.is_empty() {
             ctx.set_user_full_name(m.display_name);
