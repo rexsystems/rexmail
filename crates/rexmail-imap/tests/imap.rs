@@ -519,3 +519,47 @@ async fn shared_folders_follow_their_rights() {
     assert!(last_line(&r).contains("NO [NONEXISTENT]"), "{r}");
     assert!(!bob.cmd("LIST \"\" \"*\"").await.contains("Shared"));
 }
+
+#[tokio::test]
+async fn an_own_folder_called_shared_stays_reachable() {
+    let e = env();
+    let bob_acc = e
+        .store
+        .create_account("bob@example.com", &hash_password(PASSWORD).unwrap())
+        .unwrap();
+    // Made before, or through the webmail.
+    e.store.create_mailbox(bob_acc.id, "Shared").unwrap();
+    deliver(&e.store, MESSAGE);
+    let mut alice = logged_in(&e).await;
+    let mut bob = logged_in_as(&e, "bob@example.com").await;
+    let r = bob.cmd("SELECT Shared").await;
+    assert!(last_line(&r).contains("OK"), "{r}");
+
+    assert!(last_line(&alice.cmd("SETACL INBOX bob@example.com lr").await).contains("OK"));
+    let r = bob.cmd("LIST \"\" \"*\"").await;
+    assert_eq!(r.matches("\"/\" Shared\r\n").count(), 1, "{r}");
+    assert!(r.contains("(\\HasChildren) \"/\" Shared\r\n"), "{r}");
+    let r = bob.cmd("SELECT Shared").await;
+    assert!(last_line(&r).contains("OK"), "{r}");
+    let r = bob.cmd("SELECT \"Shared/alice@example.com/INBOX\"").await;
+    assert!(
+        r.contains("1 EXISTS") && last_line(&r).contains("OK"),
+        "{r}"
+    );
+
+    // No new folders go there, but the old one can move away.
+    let r = bob.cmd("CREATE \"Shared/new\"").await;
+    assert!(last_line(&r).contains("NO [NOPERM]"), "{r}");
+    let r = bob.cmd("RENAME Shared \"Shared/again\"").await;
+    assert!(last_line(&r).contains("NO [NOPERM]"), "{r}");
+    let r = bob.cmd("SUBSCRIBE Shared").await;
+    assert!(last_line(&r).contains("OK"), "{r}");
+    let r = bob.cmd("RENAME Shared \"Old shared\"").await;
+    assert!(last_line(&r).contains("OK"), "{r}");
+    let r = bob.cmd("LIST \"\" \"*\"").await;
+    assert!(
+        r.contains("\"/\" \"Old shared\"")
+            && r.contains("(\\Noselect \\HasChildren) \"/\" Shared\r\n"),
+        "{r}"
+    );
+}

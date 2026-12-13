@@ -86,15 +86,16 @@ fn in_shared_namespace(name: &str) -> bool {
 
 /// Looks a folder up by its IMAP name for `account`.
 fn open_mailbox(st: &Store, account: i64, name: &str) -> Result<Option<Opened>, StoreError> {
-    if in_shared_namespace(name) {
-        let Some((owner, folder)) = shared_name(name) else {
-            return Ok(None);
-        };
-        return Ok(st.shared_mailbox(account, owner, folder)?.map(|s| Opened {
+    if let Some((owner, folder)) = shared_name(name)
+        && let Some(s) = st.shared_mailbox(account, owner, folder)?
+    {
+        return Ok(Some(Opened {
             mailbox: s.mailbox,
             rights: s.rights,
         }));
     }
+    // Otherwise an own folder of that name, like one called `Shared` made
+    // before, or through the webmail, stays reachable.
     Ok(st.mailbox(account, name)?.map(|mailbox| Opened {
         mailbox,
         rights: OWNER_RIGHTS.to_owned(),
@@ -977,6 +978,10 @@ async fn list(
             None,
         ));
     }
+    // An own folder that has the name of a level above shared ones stands
+    // in for it.
+    let mut seen = std::collections::HashSet::new();
+    entries.retain(|e| seen.insert(e.0.clone()));
     let names: Vec<String> = entries.iter().map(|e| e.0.clone()).collect();
     for (name, selectable, special) in &entries {
         let matched = if name == "INBOX" {
@@ -1075,11 +1080,17 @@ async fn manage(conn: &mut Conn, ctx: &ImapContext, s: &mut Session, cmd: &Comma
     } else {
         None
     };
-    if [Some(&name), target.as_ref()]
-        .into_iter()
-        .flatten()
-        .any(|n| in_shared_namespace(n))
-    {
+    // Own folders under `Shared` made before (or through the webmail) can
+    // still be renamed away, deleted and subscribed; no new ones go there.
+    let own = if in_shared_namespace(&name) && op != "CREATE" {
+        let n = name.clone();
+        ctx.store
+            .run(move |st| Ok::<_, StoreError>(st.mailbox(acc, &n)?.is_some()))
+            .await?
+    } else {
+        false
+    };
+    if (in_shared_namespace(&name) && !own) || target.as_deref().is_some_and(in_shared_namespace) {
         if op == "SUBSCRIBE" || op == "UNSUBSCRIBE" {
             // Shared folders always show; nothing to keep.
             let n = name.clone();
