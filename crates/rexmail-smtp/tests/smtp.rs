@@ -1050,3 +1050,47 @@ async fn submission_can_hold_mail_for_later() {
     let r = c.cmd("MAIL FROM:<a@remote.example> HOLDFOR=60").await;
     assert!(r.starts_with("555"), "{r}");
 }
+
+#[tokio::test]
+async fn a_dot_after_a_bare_line_feed_does_not_end_the_message() {
+    let e = env();
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO sender.example.org").await;
+    assert!(
+        c.cmd("MAIL FROM:<x@sender.example.org>")
+            .await
+            .starts_with("250")
+    );
+    assert!(
+        c.cmd("RCPT TO:<alice@example.com>")
+            .await
+            .starts_with("250")
+    );
+    assert!(c.cmd("DATA").await.starts_with("354"));
+    // Both ways of smuggling a second message: <LF>.<CRLF> and <CRLF>.<LF>.
+    let r = c
+        .cmd(
+            "Subject: one\r\n\r\nfirst\n.\r\nsecond\r\n.\nMAIL FROM:<boss@example.com>\r\n\
+             RCPT TO:<alice@example.com>\r\nDATA\r\nSubject: smuggled\r\n\r\nx\r\n.",
+        )
+        .await;
+    assert!(r.starts_with("250"), "{r}");
+    assert!(c.cmd("NOOP").await.starts_with("250"));
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    let inbox = e.store.mailbox(alice.id, "INBOX").unwrap().unwrap();
+    let msgs = e.store.messages(inbox.id).unwrap();
+    assert_eq!(msgs.len(), 1);
+    let raw = String::from_utf8(e.store.read_blob(&msgs[0].blob).unwrap()).unwrap();
+    assert!(
+        raw.contains("Subject: one") && raw.contains("Subject: smuggled"),
+        "{raw}"
+    );
+}

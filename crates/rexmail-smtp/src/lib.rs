@@ -934,6 +934,7 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
     let mut body: Vec<u8> = Vec::with_capacity(16 * 1024);
     let mut too_big = false;
     let mut line = Vec::with_capacity(1024);
+    let mut prev_crlf = true;
     loop {
         let read = timeout(
             ctx.timeout,
@@ -957,11 +958,17 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
                 "closed during DATA",
             ));
         }
+        // Only <CRLF>.<CRLF> ends the data. A dot line with a bare LF, or
+        // after a line that ended in a bare LF, is part of the message:
+        // taking it as the end lets a sender smuggle a second message
+        // past the server that relayed the first (SMTP smuggling).
+        let crlf = line.ends_with(b"\r\n");
         let content = line.strip_suffix(b"\n").unwrap_or(&line);
         let content = content.strip_suffix(b"\r").unwrap_or(content);
-        if content == b"." {
+        if content == b"." && crlf && prev_crlf {
             break;
         }
+        prev_crlf = crlf;
         // Dot-unstuffing (RFC 5321 4.5.2).
         let content = content.strip_prefix(b".").unwrap_or(content);
         if too_big {

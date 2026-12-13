@@ -383,7 +383,9 @@ async fn transaction<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// Escapes lines starting with a dot and makes sure the message ends with CRLF.
+/// Escapes lines starting with a dot and makes sure the message ends with
+/// CRLF. A dot after a bare CR or LF is escaped too, so no receiver that
+/// reads those as line ends can find the end of the data early.
 fn dot_stuff(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + 64);
     let mut at_line_start = true;
@@ -392,7 +394,7 @@ fn dot_stuff(data: &[u8]) -> Vec<u8> {
             out.push(b'.');
         }
         out.push(b);
-        at_line_start = b == b'\n';
+        at_line_start = b == b'\n' || b == b'\r';
     }
     if !out.ends_with(b"\r\n") {
         out.extend_from_slice(b"\r\n");
@@ -476,5 +478,6 @@ mod tests {
     fn stuffing() {
         assert_eq!(dot_stuff(b".a\r\nb\r\n.\r\n"), b"..a\r\nb\r\n..\r\n");
         assert_eq!(dot_stuff(b"x"), b"x\r\n");
+        assert_eq!(dot_stuff(b"a\n.\nb\r.\r\n"), b"a\n..\nb\r..\r\n");
     }
 }
