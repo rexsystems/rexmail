@@ -520,6 +520,49 @@ impl Db {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Goes through the objects whose data may hold every one of `words`
+    /// (in lower case), newest first, until `each` returns false. It gets
+    /// the object and when it first starts. Words the database can't
+    /// compare reliably are left for `each` to check.
+    pub(crate) fn find_objects(
+        &self,
+        collection_id: i64,
+        words: &[String],
+        mut each: impl FnMut(&Object, Option<i64>) -> bool,
+    ) -> Result<()> {
+        // LIKE ignores case for ASCII only, and commas and the like are
+        // written with a backslash in the data.
+        let args: Vec<String> = words
+            .iter()
+            .filter(|w| {
+                w.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"@.-+".contains(&b))
+            })
+            .map(|w| format!("%{w}%"))
+            .collect();
+        // Long lines are folded: a line break and a space in mid-word.
+        let text = "replace(replace(data, char(13, 10, 32), ''), char(13, 10, 9), '')";
+        let cond: String = (0..args.len())
+            .map(|i| format!(" AND {text} LIKE ?{}", i + 2))
+            .collect();
+        let mut params: Vec<&dyn rusqlite::ToSql> = vec![&collection_id];
+        for a in &args {
+            params.push(a);
+        }
+        let conn = self.conn();
+        let mut st = conn.prepare(&format!(
+            "SELECT {OBJECT_COLS}, first_start FROM objects WHERE collection_id = ?1{cond}
+             ORDER BY first_start DESC, id DESC"
+        ))?;
+        let mut rows = st.query(params.as_slice())?;
+        while let Some(r) = rows.next()? {
+            if !each(&row_object(r)?, r.get(10)?) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Objects that may overlap [start, end), by the stored bounds.
     pub fn objects_in_range(
         &self,

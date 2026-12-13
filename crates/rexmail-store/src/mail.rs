@@ -35,7 +35,10 @@ pub struct ListedMessage {
 /// Which messages a list should hold.
 #[derive(Debug, Clone, Default)]
 pub struct ListFilter {
-    /// Words that must all appear in the subject, people or text.
+    /// Words that must all appear in the subject, people or text. Also
+    /// understood: `"an exact phrase"`, `from:`, `to:`, `subject:`,
+    /// `has:attachment`, `is:unread`, `is:read`, `is:flagged`, and
+    /// `after:` and `before:` with a date like 2026-12-31.
     pub query: Option<String>,
     pub unread_only: bool,
     pub flagged_only: bool,
@@ -66,6 +69,87 @@ pub(crate) const MIGRATION: &str = r#"
 
 const UNSEEN: &str = "(' ' || m.flags || ' ') NOT LIKE '% \\Seen %'";
 const FLAGGED: &str = "(' ' || m.flags || ' ') LIKE '% \\Flagged %'";
+
+/// Most words and conditions one search may have.
+const MAX_TERMS: usize = 12;
+
+/// Splits a search at spaces, keeping what is in quotes together. The
+/// flag tells whether the term started with a quote, which makes it plain
+/// text even when it looks like an operator.
+fn search_terms(q: &str) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut literal) = (false, false);
+    for c in q.chars() {
+        match c {
+            '"' => {
+                literal |= !quoted && cur.is_empty();
+                quoted = !quoted;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if !cur.is_empty() {
+                    out.push((std::mem::take(&mut cur), literal));
+                }
+                literal = false;
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push((cur, literal));
+    }
+    out.truncate(MAX_TERMS);
+    out
+}
+
+fn is_date(s: &str) -> bool {
+    s.len() == 10
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+/// The SQL condition for one search term, with `?` standing for its value.
+fn term_condition(term: &str, literal: bool) -> (String, Option<String>) {
+    if !literal && let Some((key, value)) = term.split_once(':') {
+        let value = value.trim();
+        let like = |col: &str| {
+            (
+                format!("{col} LIKE ? ESCAPE '\\'"),
+                Some(like_pattern(value)),
+            )
+        };
+        match (key.to_ascii_lowercase().as_str(), value) {
+            (_, "") => {}
+            ("from", _) => return like("(s.from_name || ' ' || s.from_addr)"),
+            ("to", _) => return like("s.recipients"),
+            ("subject", _) => return like("s.subject"),
+            ("has", "attachment" | "attachments" | "file") => {
+                return ("s.attachments > 0".into(), None);
+            }
+            ("is", "unread") => return (UNSEEN.into(), None),
+            ("is", "read") => return (format!("NOT ({UNSEEN})"), None),
+            ("is", "flagged" | "starred") => return (FLAGGED.into(), None),
+            ("after" | "before", d) if is_date(d) => {
+                let op = if key.eq_ignore_ascii_case("after") {
+                    ">="
+                } else {
+                    "<"
+                };
+                return (
+                    format!("m.internal_date {op} CAST(strftime('%s', ?) AS INTEGER)"),
+                    Some(d.to_owned()),
+                );
+            }
+            _ => {}
+        }
+    }
+    (
+        "s.search LIKE ? ESCAPE '\\'".into(),
+        Some(like_pattern(&term.to_lowercase())),
+    )
+}
 
 fn like_pattern(word: &str) -> String {
     let mut p = String::with_capacity(word.len() + 2);
@@ -171,12 +255,15 @@ impl Store {
             wh.push_str(FLAGGED);
         }
         if let Some(q) = &filter.query {
-            for word in q.to_lowercase().split_whitespace().take(8) {
-                args.push(like_pattern(word));
-                wh.push_str(&format!(
-                    " AND s.search LIKE ?{} ESCAPE '\\'",
-                    args.len() + 1
-                ));
+            for (term, literal) in search_terms(q) {
+                let (cond, arg) = term_condition(&term, literal);
+                wh.push_str(" AND ");
+                if let Some(arg) = arg {
+                    args.push(arg);
+                    wh.push_str(&cond.replace('?', &format!("?{}", args.len() + 1)));
+                } else {
+                    wh.push_str(&cond);
+                }
             }
         }
         let conn = self.conn();
@@ -326,5 +413,86 @@ mod tests {
         assert_eq!(st.list_messages(inbox.id, &f, 0, 10).unwrap().0, 2);
         assert!(st.message_by_uid(inbox.id, 2).unwrap().is_some());
         assert!(st.message_by_uid(inbox.id, 9).unwrap().is_none());
+    }
+
+    #[test]
+    fn searches_with_operators() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(dir.path()).unwrap();
+        st.add_domain("example.com").unwrap();
+        let a = st.create_account("a@example.com", "x").unwrap();
+        let inbox = st.mailbox(a.id, "INBOX").unwrap().unwrap().id;
+        // 2026-01-10 and 2026-02-10.
+        for (from, to, subject, body, files, date, flags) in [
+            (
+                "Ana <ana@x.org>",
+                "bob@y.org",
+                "Trip plan",
+                "see you soon",
+                0,
+                1_768_003_200,
+                "\\Seen",
+            ),
+            (
+                "Bob <bob@y.org>",
+                "ana@x.org",
+                "Re: Trip",
+                "plan the trip",
+                2,
+                1_770_681_600,
+                "\\Flagged",
+            ),
+        ] {
+            let blob = st.put_blob(subject.as_bytes()).unwrap();
+            st.append(inbox, &blob, 1, date, &[flags.to_owned()])
+                .unwrap();
+            let (name, addr) = from.trim_end_matches('>').split_once(" <").unwrap();
+            st.put_summary(
+                &blob,
+                &Summary {
+                    subject: subject.into(),
+                    from_name: name.into(),
+                    from_addr: addr.into(),
+                    recipients: to.into(),
+                    attachments: files,
+                    search: format!("{subject} {from} {to} {body} time 12:30").to_lowercase(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let count = |q: &str| {
+            let f = ListFilter {
+                query: Some(q.into()),
+                ..Default::default()
+            };
+            st.list_messages(inbox, &f, 0, 10).unwrap().0
+        };
+        for (q, n) in [
+            ("trip", 2),
+            ("trip ana", 2),
+            ("from:ana", 1),
+            ("FROM:Ana", 1),
+            ("from:ana@x.org to:bob", 1),
+            ("from:ana from:bob", 0),
+            ("subject:re", 1),
+            ("\"plan the trip\"", 1),
+            ("subject:\"trip plan\"", 1),
+            ("has:attachment", 1),
+            ("is:unread", 1),
+            ("is:read", 1),
+            ("is:flagged trip", 1),
+            ("after:2026-02-01", 1),
+            ("before:2026-02-01", 1),
+            ("after:2026-01-01 before:2026-03-01", 2),
+            // Not operators: searched as they are.
+            ("12:30", 2),
+            ("after:noon", 0),
+            ("\"from:ana\"", 0),
+            ("from:%", 0),
+            ("\"", 2),
+        ] {
+            assert_eq!(count(q), n, "{q}");
+        }
     }
 }

@@ -35,6 +35,7 @@ mod me;
 mod monitor;
 mod resources;
 mod rules;
+mod search;
 mod server;
 mod session;
 mod spam;
@@ -204,6 +205,15 @@ fn make_webauthn(public_url: &str) -> Option<Webauthn> {
         .ok()
 }
 
+/// What scripts can do with an API key, in the OpenAPI format. The panel's
+/// API page is made from it, and so can be other people's clients.
+async fn openapi() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        include_str!("../openapi.json"),
+    )
+}
+
 /// A random token, 256 bits, URL-safe.
 pub(crate) fn random_token() -> String {
     use base64::Engine as _;
@@ -364,6 +374,8 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             delete(addressing::delete_recipient_map),
         )
         .route("/audit", get(admin::audit))
+        .route("/search", get(search::search))
+        .route("/openapi.json", get(openapi))
         .route("/logs/deliveries", get(logs::deliveries))
         .route("/logs/logins", get(logs::logins))
         .route("/metrics", get(monitor::panel_metrics))

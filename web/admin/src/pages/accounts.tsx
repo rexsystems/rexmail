@@ -7,7 +7,8 @@ import {
   ShieldOffIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 
 import { Empty, PageHeader } from "@/components/page";
@@ -128,7 +129,11 @@ export function AccountsPage() {
     queryFn: () => api.get<Account[]>("/accounts"),
   });
   const [dialog, setDialog] = useState<Dialog>(null);
-  const [filter, setFilter] = useState("");
+  // The search window links to one account with ?q=.
+  const [params] = useSearchParams();
+  const asked = params.get("q") ?? "";
+  const [filter, setFilter] = useState(asked);
+  useEffect(() => setFilter(asked), [asked]);
   const [shownPassword, setShownPassword] = useState<{
     address: string;
     password: string;
@@ -213,7 +218,7 @@ export function AccountsPage() {
         </Empty>
       ) : (
         <>
-          {data.length > 8 && (
+          {(data.length > 8 || filter || asked) && (
             <Input
               className="mb-3 max-w-xs"
               placeholder="Filter by address or name"

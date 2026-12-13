@@ -10,6 +10,8 @@ import {
   ImportIcon,
   LockIcon,
   ActivityIcon,
+  BookTextIcon,
+  SearchIcon,
   ServerIcon,
   DoorOpenIcon,
   ArchiveIcon,
@@ -42,6 +44,7 @@ import { toast } from "sonner";
 import { Logo } from "@/components/logo";
 import { Meter } from "@/components/meter";
 import { ComposeProvider, useCompose } from "@/components/mail/compose";
+import { SearchProvider, useSearch } from "@/components/search";
 import { ShareFolderSheet } from "@/components/mail/share-folder";
 import {
   AlertDialog,
@@ -111,6 +114,8 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
     "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground/85 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground",
     isActive && "bg-sidebar-accent font-medium text-sidebar-foreground",
   );
+
+const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl K";
 
 type FolderDialog =
   | { kind: "new" }
@@ -391,6 +396,7 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
   const signOut = useSignOut();
   const navigate = useNavigate();
   const compose = useCompose();
+  const search = useSearch();
   const links =
     me.role === "admin"
       ? adminLinks
@@ -414,6 +420,18 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
           <PencilLineIcon />
           Write
         </Button>
+        <button
+          type="button"
+          onClick={() => {
+            onNavigate?.();
+            search();
+          }}
+          className="mt-2 flex h-9 w-full items-center gap-2 rounded-md border border-sidebar-border bg-background/60 px-3 text-sm text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <SearchIcon className="size-4" />
+          <span className="flex-1 text-left">Search</span>
+          <kbd className="font-sans text-xs">{shortcut}</kbd>
+        </button>
       </div>
       <nav
         className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-3 py-2"
@@ -474,6 +492,10 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
           <KeyRoundIcon className="size-4 opacity-70" />
           API keys
         </NavLink>
+        <NavLink to="/api-docs" onClick={onNavigate} className={linkClass}>
+          <BookTextIcon className="size-4 opacity-70" />
+          API documentation
+        </NavLink>
         <NavLink to="/calendars" onClick={onNavigate} className={linkClass}>
           <CalendarDaysIcon className="size-4 opacity-70" />
           Calendars and contacts
@@ -533,13 +555,16 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
 export function Layout({ me }: { me: Me }) {
   return (
     <ComposeProvider>
-      <Shell me={me} />
+      <SearchProvider me={me}>
+        <Shell me={me} />
+      </SearchProvider>
     </ComposeProvider>
   );
 }
 
 function Shell({ me }: { me: Me }) {
   const [open, setOpen] = useState(false);
+  const search = useSearch();
   const mail = useLocation().pathname.startsWith("/mail");
   return (
     <div className="min-h-svh lg:grid lg:grid-cols-[15.5rem_1fr]">
@@ -556,6 +581,15 @@ function Shell({ me }: { me: Me }) {
           <MenuIcon />
         </Button>
         <Logo />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Search"
+          className="ml-auto"
+          onClick={search}
+        >
+          <SearchIcon />
+        </Button>
       </div>
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent side="left" className="w-64 bg-sidebar p-0">

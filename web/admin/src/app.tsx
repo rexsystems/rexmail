@@ -15,6 +15,7 @@ import { useMe } from "@/lib/session";
 import { AccountsPage } from "@/pages/accounts";
 import { AddressesPage } from "@/pages/addresses";
 import { AliasesPage } from "@/pages/aliases";
+import { ApiDocsPage } from "@/pages/api-docs";
 import { ApiKeysPage } from "@/pages/api-keys";
 import { AuditPage } from "@/pages/audit";
 import { BackupsPage } from "@/pages/backups";
@@ -34,6 +35,7 @@ import { ForwardingPage } from "@/pages/forwarding";
 import { ResourcesPage } from "@/pages/resources";
 import { TlsPage } from "@/pages/tls";
 import { TemporaryAddressesPage } from "@/pages/temporary-addresses";
+import { SearchPage } from "@/pages/search";
 import { SecurityPage } from "@/pages/security";
 import { QuarantinePage, SpamAdminPage, SpamPage } from "@/pages/spam";
 
@@ -117,6 +119,8 @@ export function App() {
         <Route path="mail/:folder/:uid" element={<MailPage />} />
         <Route path="security" element={<SecurityPage />} />
         <Route path="api-keys" element={<ApiKeysPage />} />
+        <Route path="api-docs" element={<ApiDocsPage />} />
+        <Route path="search" element={<SearchPage />} />
         <Route path="calendars" element={<CalendarsPage />} />
         <Route path="import" element={<MailImportPage />} />
         <Route path="filters" element={<FiltersPage />} />

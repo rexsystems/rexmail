@@ -6,6 +6,7 @@ use crate::{
     Dav,
     db::{Collection, CollectionPatch, DbError, Kind, Owner},
     paths,
+    vobject::{self, Component},
 };
 use serde::Serialize;
 
@@ -56,6 +57,106 @@ pub struct CollectionInfo {
     pub writable: bool,
     /// Whom you shared it with (your own collections only).
     pub shares: Vec<ShareInfo>,
+}
+
+/// A contact a search found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ContactHit {
+    pub name: String,
+    pub organization: String,
+    pub emails: Vec<String>,
+    pub phones: Vec<String>,
+    /// The address book it is in.
+    pub collection: String,
+}
+
+/// An event or task a search found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EventHit {
+    pub title: String,
+    pub location: String,
+    /// When it starts (the first time, if it repeats), in Unix time.
+    pub starts: Option<i64>,
+    pub all_day: bool,
+    pub repeats: bool,
+    pub task: bool,
+    /// The calendar it is in.
+    pub collection: String,
+}
+
+/// The text of all properties called one of `names`, for searching.
+fn texts(c: &Component, names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .flat_map(|n| c.props_named(n))
+        .map(|p| p.text().trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+fn has_words(found: &[String], words: &[String]) -> bool {
+    let text = found.join("\n").to_lowercase();
+    words.iter().all(|w| text.contains(w))
+}
+
+fn contact_hit(c: &Collection, data: &str, words: &[String]) -> Option<ContactHit> {
+    let card = vobject::parse(data).ok()?.into_iter().next()?;
+    let all = texts(
+        &card,
+        &[
+            "FN", "N", "NICKNAME", "ORG", "TITLE", "EMAIL", "TEL", "ADR", "NOTE",
+        ],
+    );
+    if !has_words(&all, words) {
+        return None;
+    }
+    let first = |n| texts(&card, &[n]).into_iter().next().unwrap_or_default();
+    let organization = first("ORG");
+    Some(ContactHit {
+        name: first("FN"),
+        organization: organization.trim_matches(';').replace(';', ", "),
+        emails: texts(&card, &["EMAIL"]),
+        phones: texts(&card, &["TEL"]),
+        collection: c.displayname.clone(),
+    })
+}
+
+fn event_hit(
+    c: &Collection,
+    data: &str,
+    starts: Option<i64>,
+    words: &[String],
+) -> Option<EventHit> {
+    let cal = vobject::parse(data).ok()?.into_iter().next()?;
+    let item = cal
+        .comps_named("VEVENT")
+        .chain(cal.comps_named("VTODO"))
+        .find(|i| {
+            let all = texts(
+                i,
+                &[
+                    "SUMMARY",
+                    "LOCATION",
+                    "DESCRIPTION",
+                    "ORGANIZER",
+                    "ATTENDEE",
+                ],
+            );
+            has_words(&all, words)
+        })?;
+    let first = |n| texts(item, &[n]).into_iter().next().unwrap_or_default();
+    Some(EventHit {
+        title: first("SUMMARY"),
+        location: first("LOCATION"),
+        starts,
+        all_day: item.prop("DTSTART").is_some_and(|p| {
+            p.param("VALUE")
+                .is_some_and(|v| v.eq_ignore_ascii_case("DATE"))
+        }),
+        repeats: item.prop("RRULE").is_some() || item.prop("RDATE").is_some(),
+        task: item.name == "VTODO",
+        collection: c.displayname.clone(),
+    })
 }
 
 pub fn kind_name(k: Kind) -> &'static str {
@@ -154,6 +255,45 @@ impl Dav {
             }
         }
         Ok(out)
+    }
+
+    /// Contacts and events with every one of `words` in them, from `me`'s
+    /// own collections and those shared with `me`; at most `limit` of each.
+    pub fn panel_search(
+        &self,
+        me: &Owner,
+        words: &[String],
+        limit: usize,
+    ) -> Result<(Vec<ContactHit>, Vec<EventHit>), PanelError> {
+        let words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+        let (mut contacts, mut events) = (Vec::new(), Vec::new());
+        if words.is_empty() {
+            return Ok((contacts, events));
+        }
+        let collections = |kind| -> Result<Vec<Collection>, PanelError> {
+            let mut all = self.db.collections(me, kind)?;
+            all.extend(self.db.shared_with(me, kind)?.into_iter().map(|(c, _)| c));
+            Ok(all)
+        };
+        for c in collections(Kind::AddressBook)? {
+            self.db.find_objects(c.id, &words, |o, _| {
+                if let Some(hit) = contact_hit(&c, &o.data, &words) {
+                    contacts.push(hit);
+                }
+                contacts.len() < limit
+            })?;
+        }
+        for c in collections(Kind::Calendar)? {
+            self.db.find_objects(c.id, &words, |o, starts| {
+                if let Some(hit) = event_hit(&c, &o.data, starts, &words) {
+                    events.push(hit);
+                }
+                events.len() < limit
+            })?;
+        }
+        contacts.sort_by_key(|c| c.name.to_lowercase());
+        events.sort_by_key(|e| std::cmp::Reverse(e.starts));
+        Ok((contacts, events))
     }
 
     fn own(&self, me: &Owner, id: i64) -> Result<Collection, PanelError> {

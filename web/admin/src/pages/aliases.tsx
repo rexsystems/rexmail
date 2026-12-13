@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRightIcon, Trash2Icon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 import { toast } from "sonner";
 
 import { Empty, PageHeader } from "@/components/page";
@@ -16,6 +17,12 @@ export function AliasesPage() {
   const { data, isLoading } = useQuery({ queryKey: ["aliases"], queryFn: () => api.get<Alias[]>("/aliases") });
   const [address, setAddress] = useState("");
   const [target, setTarget] = useState("");
+  // The search window links to one alias with ?q=.
+  const [params] = useSearchParams();
+  const asked = params.get("q") ?? "";
+  const [filter, setFilter] = useState(asked);
+  useEffect(() => setFilter(asked), [asked]);
+  const shown = (data ?? []).filter((a) => `${a.address} ${a.target}`.toLowerCase().includes(filter.trim().toLowerCase()));
 
   const refresh = () => {
     client.invalidateQueries({ queryKey: ["aliases"] });
@@ -71,6 +78,10 @@ export function AliasesPage() {
       ) : !data?.length ? (
         <Empty title="No aliases yet">Mail to an alias lands in the mailbox it points to.</Empty>
       ) : (
+        <>
+        {(data.length > 8 || filter || asked) && (
+          <Input className="mb-3 max-w-xs" aria-label="Filter aliases" placeholder="Filter by address" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        )}
         <div className="overflow-hidden rounded-lg border bg-card">
           <Table>
             <TableHeader>
@@ -81,7 +92,7 @@ export function AliasesPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {data.map((a) => (
+              {shown.map((a) => (
                 <TableRow key={a.address}>
                   <TableCell className="font-medium">{a.address}</TableCell>
                   <TableCell className="text-muted-foreground">{a.target}</TableCell>
@@ -95,6 +106,7 @@ export function AliasesPage() {
             </TableBody>
           </Table>
         </div>
+        </>
       )}
     </>
   );

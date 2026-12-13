@@ -1,0 +1,4516 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "rexmail API",
+    "version": "1",
+    "license": {
+      "name": "AGPL-3.0-only"
+    },
+    "description": "Send mail and manage the server from scripts. Make a key in the panel under API keys and pass it as `Authorization: Bearer rxk_…`. Each operation's `x-scope` is the scope the key needs: `send`, `read` or `write` (which includes `read`). Times are Unix times in seconds. Errors come as `{\"error\": \"…\"}`."
+  },
+  "servers": [
+    {
+      "url": "/api"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Sending mail"
+    },
+    {
+      "name": "Accounts"
+    },
+    {
+      "name": "Domains"
+    },
+    {
+      "name": "Aliases and address rules"
+    },
+    {
+      "name": "Rooms and equipment"
+    },
+    {
+      "name": "Delivery"
+    },
+    {
+      "name": "Spam"
+    },
+    {
+      "name": "Status and logs"
+    },
+    {
+      "name": "Backups"
+    },
+    {
+      "name": "Mail import"
+    }
+  ],
+  "paths": {
+    "/v1/send": {
+      "post": {
+        "tags": [
+          "Sending mail"
+        ],
+        "summary": "Send a message",
+        "operationId": "post_v1_send",
+        "x-scope": "send",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Sends as the key's owner. Give the parts of a message (`subject`, `text`, `html`, `attachments`) and the server puts them together, or a finished message in `raw`, not both. The server signs it with DKIM and never shows `bcc` to anyone. The request can be up to 36 MB, and the usual sending limits apply.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "from": {
+                    "type": "string",
+                    "description": "One of your own addresses, such as an alias. Your main address when left out."
+                  },
+                  "to": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Recipients, like `ana@example.com` or `Ana <ana@example.com>`."
+                  },
+                  "cc": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "bcc": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Gets the message without the others seeing it."
+                  },
+                  "subject": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "The message as plain text."
+                  },
+                  "html": {
+                    "type": "string",
+                    "description": "The message as HTML, shown instead of `text` by apps that can."
+                  },
+                  "attachments": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "type",
+                        "data"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "description": "File name."
+                        },
+                        "type": {
+                          "type": "string",
+                          "description": "Media type, like `application/pdf`."
+                        },
+                        "data": {
+                          "type": "string",
+                          "description": "The file in base64."
+                        }
+                      }
+                    }
+                  },
+                  "raw": {
+                    "type": "string",
+                    "description": "A whole message (RFC 5322) in base64. The recipients still come from `to`, `cc` and `bcc`."
+                  },
+                  "keep_sent": {
+                    "type": "boolean",
+                    "description": "Keep a copy in your Sent folder.",
+                    "default": false
+                  },
+                  "send_at": {
+                    "type": "integer",
+                    "description": "Unix time to send at, instead of now. The answer then has `scheduled` and `send_at` in place of `local` and `queued`."
+                  }
+                }
+              },
+              "example": {
+                "to": [
+                  "client@example.net"
+                ],
+                "subject": "Your invoice",
+                "text": "Hello!\nYour invoice is attached.",
+                "attachments": [
+                  {
+                    "name": "invoice.pdf",
+                    "type": "application/pdf",
+                    "data": "JVBERi0xLjc…"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "message_id": "<5f2c…@mail.example.com>",
+                  "local": 0,
+                  "queued": 1
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/accounts": {
+      "get": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "List accounts",
+        "operationId": "get_accounts",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "id": 2,
+                    "address": "ana@example.com",
+                    "display_name": "Ana",
+                    "role": "user",
+                    "disabled": false,
+                    "quota_bytes": 5368709120,
+                    "used_bytes": 183500,
+                    "aliases": 1,
+                    "totp": true,
+                    "passkeys": 0,
+                    "created_at": 1767225600,
+                    "manages": [],
+                    "resource": null
+                  }
+                ]
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Add an account",
+        "operationId": "post_accounts",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Without a password a strong one is made and returned in `password`, this one time.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "address": {
+                    "type": "string",
+                    "description": "The full address, at one of this server's domains."
+                  },
+                  "password": {
+                    "type": "string",
+                    "description": "At least 12 characters."
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "admin": {
+                    "type": "boolean",
+                    "description": "Make it a server admin.",
+                    "default": false
+                  },
+                  "quota_bytes": {
+                    "type": "integer",
+                    "description": "Storage limit in bytes; 0 uses the domain's default.",
+                    "default": 0
+                  }
+                },
+                "required": [
+                  "address"
+                ]
+              },
+              "example": {
+                "address": "ana@example.com",
+                "display_name": "Ana"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "account": {
+                    "id": 2,
+                    "address": "ana@example.com",
+                    "display_name": "Ana",
+                    "role": "user",
+                    "disabled": false,
+                    "quota_bytes": 5368709120,
+                    "used_bytes": 183500,
+                    "aliases": 1,
+                    "totp": true,
+                    "passkeys": 0,
+                    "created_at": 1767225600,
+                    "manages": [],
+                    "resource": null
+                  },
+                  "password": "shown-only-this-once"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/accounts/{id}": {
+      "patch": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Change an account",
+        "operationId": "patch_accounts_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Only the fields you give change. A key can't change the role of its own owner or turn them off.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "admin",
+                      "user"
+                    ]
+                  },
+                  "disabled": {
+                    "type": "boolean",
+                    "description": "Turned off: no sign-in."
+                  },
+                  "quota_bytes": {
+                    "type": "integer",
+                    "description": "0 for no limit."
+                  }
+                }
+              },
+              "example": {
+                "disabled": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 2,
+                  "address": "ana@example.com",
+                  "display_name": "Ana",
+                  "role": "user",
+                  "disabled": true,
+                  "quota_bytes": 5368709120,
+                  "used_bytes": 183500,
+                  "aliases": 1,
+                  "totp": true,
+                  "passkeys": 0,
+                  "created_at": 1767225600,
+                  "manages": [],
+                  "resource": null
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Delete an account",
+        "operationId": "delete_accounts_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Its mail goes with it. This can't be undone.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/accounts/{id}/password": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Reset a password",
+        "operationId": "post_accounts_id_password",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Signs the account out everywhere and removes its app passwords. Leave `password` out to have one made.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "description": "At least 12 characters."
+                  }
+                }
+              },
+              "example": {}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok",
+                  "password": "shown-only-this-once"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/accounts/{id}/reset-2fa": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Turn off two-step sign-in",
+        "operationId": "post_accounts_id_reset_2fa",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "For someone who lost their phone: removes the authenticator app and all passkeys, and signs the account out.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/accounts/{id}/manages": {
+      "put": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Make a domain admin",
+        "operationId": "put_accounts_id_manages",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "The account manages these domains. An empty list makes it a plain account again.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "domains"
+                ]
+              },
+              "example": {
+                "domains": [
+                  "example.com"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "manages": [
+                    "example.com"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/accounts/{id}/limits": {
+      "get": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "See an account's limits and use",
+        "operationId": "get_accounts_id_limits",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "limits": {
+                    "send_per_hour": null,
+                    "send_per_day": null
+                  },
+                  "usage": {
+                    "used_bytes": 183500,
+                    "quota_bytes": 5368709120,
+                    "domain_used_bytes": 901120,
+                    "domain_quota_bytes": 0,
+                    "sent_hour": 3,
+                    "sent_day": 12,
+                    "send_per_hour": 100,
+                    "send_per_day": 1000
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Set an account's sending limits",
+        "operationId": "put_accounts_id_limits",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Recipients on other servers. Leave a field out or null to use the server's default; 0 means no limit.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "send_per_hour": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "send_per_day": {
+                    "type": "integer",
+                    "nullable": true
+                  }
+                }
+              },
+              "example": {
+                "send_per_hour": 50,
+                "send_per_day": 500
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "limits": {
+                    "send_per_hour": 50,
+                    "send_per_day": 500
+                  },
+                  "usage": {
+                    "used_bytes": 183500,
+                    "quota_bytes": 5368709120,
+                    "domain_used_bytes": 901120,
+                    "domain_quota_bytes": 0,
+                    "sent_hour": 3,
+                    "sent_day": 12,
+                    "send_per_hour": 50,
+                    "send_per_day": 500
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/accounts/{id}/tls": {
+      "get": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "See an account's TLS settings",
+        "operationId": "get_accounts_id_tls",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "require_in": false,
+                  "require_out": true
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Set an account's TLS settings",
+        "operationId": "put_accounts_id_tls",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "require_in": {
+                    "type": "boolean",
+                    "description": "Refuse mail to this account that comes without TLS."
+                  },
+                  "require_out": {
+                    "type": "boolean",
+                    "description": "Send this account's mail only over TLS."
+                  }
+                },
+                "required": [
+                  "require_in",
+                  "require_out"
+                ]
+              },
+              "example": {
+                "require_in": false,
+                "require_out": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "require_in": false,
+                  "require_out": true
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/domains": {
+      "get": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "List domains",
+        "operationId": "get_domains",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "name": "example.com",
+                    "accounts": 4,
+                    "aliases": 2,
+                    "created_at": 1767225600
+                  }
+                ]
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "Add a domain",
+        "operationId": "post_domains",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Makes its DKIM keys too. Ask for its DNS records next.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name"
+                ]
+              },
+              "example": {
+                "name": "example.com"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/domains/{name}": {
+      "delete": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "Remove a domain",
+        "operationId": "delete_domains_name",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Only once it has no accounts and aliases left.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/domains/{name}/dns": {
+      "get": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "Check a domain's DNS",
+        "operationId": "get_domains_name_dns",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "The records the domain needs, and whether DNS has them now: `ok`, `missing`, `different`, or `unknown` when DNS can't be asked.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "domain": "example.com",
+                  "checked": true,
+                  "records": [
+                    {
+                      "kind": "MX",
+                      "name": "example.com",
+                      "content": "mail.example.com",
+                      "priority": 10,
+                      "status": "ok",
+                      "optional": false,
+                      "why": "",
+                      "now": []
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/domains/{name}/options": {
+      "get": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "See a domain's address options",
+        "operationId": "get_domains_name_options",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "domain": "example.com",
+                  "catch_all": null,
+                  "plus_mode": "inbox",
+                  "footer_on": false,
+                  "footer_text": "",
+                  "footer_html": ""
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "Set a domain's address options",
+        "operationId": "put_domains_name_options",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Fields left out are cleared.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "catch_all": {
+                    "type": "string",
+                    "description": "The account that gets mail to unknown addresses. Empty or null for none.",
+                    "nullable": true
+                  },
+                  "plus_mode": {
+                    "type": "string",
+                    "description": "What happens to mail for `name+tag@`.",
+                    "enum": [
+                      "off",
+                      "inbox",
+                      "subject",
+                      "folder"
+                    ]
+                  },
+                  "footer_on": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "footer_text": {
+                    "type": "string",
+                    "description": "Footer added to outgoing plain text."
+                  },
+                  "footer_html": {
+                    "type": "string",
+                    "description": "Footer added to outgoing HTML."
+                  }
+                },
+                "required": [
+                  "plus_mode"
+                ]
+              },
+              "example": {
+                "catch_all": "ana@example.com",
+                "plus_mode": "folder"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "domain": "example.com",
+                  "catch_all": "ana@example.com",
+                  "plus_mode": "folder",
+                  "footer_on": false,
+                  "footer_text": "",
+                  "footer_html": ""
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/domains/{name}/limits": {
+      "put": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "Set a domain's limits",
+        "operationId": "put_domains_name_limits",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "0 means no limit.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "quota_bytes": {
+                    "type": "integer",
+                    "description": "Storage for the whole domain."
+                  },
+                  "default_quota_bytes": {
+                    "type": "integer",
+                    "description": "Storage for new accounts."
+                  },
+                  "max_accounts": {
+                    "type": "integer"
+                  },
+                  "send_per_hour": {
+                    "type": "integer"
+                  },
+                  "send_per_day": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "quota_bytes",
+                  "default_quota_bytes",
+                  "max_accounts",
+                  "send_per_hour",
+                  "send_per_day"
+                ]
+              },
+              "example": {
+                "quota_bytes": 0,
+                "default_quota_bytes": 5368709120,
+                "max_accounts": 50,
+                "send_per_hour": 0,
+                "send_per_day": 0
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "quota_bytes": 0,
+                  "default_quota_bytes": 5368709120,
+                  "max_accounts": 50,
+                  "send_per_hour": 0,
+                  "send_per_day": 0
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/domains/{name}/relay": {
+      "put": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "Pick a domain's relay host",
+        "operationId": "put_domains_name_relay",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "description": "The relay host, or null to use the server's default.",
+                    "nullable": true
+                  }
+                }
+              },
+              "example": {
+                "id": 1
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/alias-domains": {
+      "get": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "List alias domains",
+        "operationId": "get_alias_domains",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "name": "example.org",
+                    "target": "example.com",
+                    "created_at": 1767225600
+                  }
+                ]
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "Add an alias domain",
+        "operationId": "post_alias_domains",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Mail to any address at `name` goes to the same address at `target`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string",
+                    "description": "A domain of this server."
+                  }
+                },
+                "required": [
+                  "name",
+                  "target"
+                ]
+              },
+              "example": {
+                "name": "example.org",
+                "target": "example.com"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/alias-domains/{name}": {
+      "delete": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "Remove an alias domain",
+        "operationId": "delete_alias_domains_name",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/aliases": {
+      "get": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "List aliases",
+        "operationId": "get_aliases",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "address": "sales@example.com",
+                    "target": "ana@example.com"
+                  }
+                ]
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "Add an alias",
+        "operationId": "post_aliases",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "address": {
+                    "type": "string",
+                    "description": "The new address."
+                  },
+                  "target": {
+                    "type": "string",
+                    "description": "Where its mail goes."
+                  }
+                },
+                "required": [
+                  "address",
+                  "target"
+                ]
+              },
+              "example": {
+                "address": "sales@example.com",
+                "target": "ana@example.com"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/aliases/{address}": {
+      "delete": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "Remove an alias",
+        "operationId": "delete_aliases_address",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/send-as": {
+      "get": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "List who may send as whom",
+        "operationId": "get_send_as",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "account": "ana@example.com",
+                    "address": "office@example.com",
+                    "created_at": 1767225600
+                  }
+                ]
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "Let an account send as an address",
+        "operationId": "post_send_as",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "account": {
+                    "type": "string"
+                  },
+                  "address": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "account",
+                  "address"
+                ]
+              },
+              "example": {
+                "account": "ana@example.com",
+                "address": "office@example.com"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "Take that right away",
+        "operationId": "delete_send_as",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "account",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "address",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/recipient-maps": {
+      "get": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "List recipient maps",
+        "operationId": "get_recipient_maps",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "original": "old@example.com",
+                    "target": "ana@example.com",
+                    "created_at": 1767225600
+                  }
+                ]
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "Add a recipient map",
+        "operationId": "post_recipient_maps",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Mail for `original` is delivered to `target` instead.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "original": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "original",
+                  "target"
+                ]
+              },
+              "example": {
+                "original": "old@example.com",
+                "target": "ana@example.com"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/recipient-maps/{original}": {
+      "delete": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "Remove a recipient map",
+        "operationId": "delete_recipient_maps_original",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "original",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/bcc-maps": {
+      "get": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "List BCC maps",
+        "operationId": "get_bcc_maps",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "id": 1,
+                    "kind": "recipient",
+                    "pattern": "sales@example.com",
+                    "bcc": "archive@example.com",
+                    "active": true,
+                    "created_at": 1767225600
+                  }
+                ]
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "Add a BCC map",
+        "operationId": "post_bcc_maps",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Sends a copy of matching mail to `bcc`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "description": "Whose mail: from the sender, or to the recipient.",
+                    "enum": [
+                      "sender",
+                      "recipient"
+                    ]
+                  },
+                  "pattern": {
+                    "type": "string",
+                    "description": "An address, or `@example.com` for a whole domain of this server."
+                  },
+                  "bcc": {
+                    "type": "string",
+                    "description": "Where the copies go."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "pattern",
+                  "bcc"
+                ]
+              },
+              "example": {
+                "kind": "recipient",
+                "pattern": "sales@example.com",
+                "bcc": "archive@example.com"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 1,
+                  "kind": "recipient",
+                  "pattern": "sales@example.com",
+                  "bcc": "archive@example.com",
+                  "active": true,
+                  "created_at": 1767225600
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/bcc-maps/{id}": {
+      "patch": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "Turn a BCC map on or off",
+        "operationId": "patch_bcc_maps_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "active"
+                ]
+              },
+              "example": {
+                "active": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 1,
+                  "kind": "recipient",
+                  "pattern": "sales@example.com",
+                  "bcc": "archive@example.com",
+                  "active": false,
+                  "created_at": 1767225600
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Aliases and address rules"
+        ],
+        "summary": "Remove a BCC map",
+        "operationId": "delete_bcc_maps_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/resources": {
+      "get": {
+        "tags": [
+          "Rooms and equipment"
+        ],
+        "summary": "List rooms and equipment",
+        "operationId": "get_resources",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "id": 7,
+                    "address": "room1@example.com",
+                    "display_name": "Room 1",
+                    "kind": "room",
+                    "booking": "accept_if_free",
+                    "capacity": 8,
+                    "upcoming": 0,
+                    "next": null
+                  }
+                ]
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Rooms and equipment"
+        ],
+        "summary": "Add a room or an item",
+        "operationId": "post_resources",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string",
+                    "description": "Its name."
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "room",
+                      "equipment",
+                      "other"
+                    ]
+                  },
+                  "booking": {
+                    "type": "string",
+                    "description": "How invitations are answered.",
+                    "enum": [
+                      "accept",
+                      "accept_if_free",
+                      "manual"
+                    ]
+                  },
+                  "capacity": {
+                    "type": "integer",
+                    "description": "Seats, for rooms.",
+                    "default": 0
+                  }
+                },
+                "required": [
+                  "address",
+                  "display_name",
+                  "kind",
+                  "booking"
+                ]
+              },
+              "example": {
+                "address": "room1@example.com",
+                "display_name": "Room 1",
+                "kind": "room",
+                "booking": "accept_if_free",
+                "capacity": 8
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 7,
+                  "address": "room1@example.com",
+                  "display_name": "Room 1",
+                  "kind": "room",
+                  "booking": "accept_if_free",
+                  "capacity": 8,
+                  "upcoming": 0,
+                  "next": null
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/accounts/{id}/resource": {
+      "put": {
+        "tags": [
+          "Rooms and equipment"
+        ],
+        "summary": "Make an account a resource, or change how it books",
+        "operationId": "put_accounts_id_resource",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "room",
+                      "equipment",
+                      "other"
+                    ]
+                  },
+                  "booking": {
+                    "type": "string",
+                    "description": "How invitations are answered.",
+                    "enum": [
+                      "accept",
+                      "accept_if_free",
+                      "manual"
+                    ]
+                  },
+                  "capacity": {
+                    "type": "integer",
+                    "description": "Seats, for rooms.",
+                    "default": 0
+                  }
+                },
+                "required": [
+                  "kind",
+                  "booking"
+                ]
+              },
+              "example": {
+                "kind": "room",
+                "booking": "accept_if_free",
+                "capacity": 8
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 7,
+                  "address": "room1@example.com",
+                  "display_name": "Room 1",
+                  "kind": "room",
+                  "booking": "accept_if_free",
+                  "capacity": 8,
+                  "upcoming": 0,
+                  "next": null
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Rooms and equipment"
+        ],
+        "summary": "Turn a resource back into a plain account",
+        "operationId": "delete_accounts_id_resource",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/accounts/{id}/bookings": {
+      "get": {
+        "tags": [
+          "Rooms and equipment"
+        ],
+        "summary": "List a resource's bookings",
+        "operationId": "get_accounts_id_bookings",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "From now on.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "uid": "a1b2",
+                    "starts": 1767225600,
+                    "ends": 1767229200,
+                    "organizer": "ana@example.com",
+                    "summary": "Planning"
+                  }
+                ]
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/relays": {
+      "get": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "List relay hosts",
+        "operationId": "get_relays",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Passwords are never shown.",
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "relays": [
+                    {
+                      "id": 1,
+                      "host": "smtp.example.net",
+                      "port": 587,
+                      "username": "user",
+                      "has_login": true,
+                      "created_at": 1767225600,
+                      "domains": [
+                        "example.com"
+                      ]
+                    }
+                  ],
+                  "default": null
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "Add a relay host",
+        "operationId": "post_relays",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "host": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "integer",
+                    "default": 587
+                  },
+                  "username": {
+                    "type": "string"
+                  },
+                  "password": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "host"
+                ]
+              },
+              "example": {
+                "host": "smtp.example.net",
+                "username": "user",
+                "password": "secret"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 1
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/relays/{id}": {
+      "delete": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "Remove a relay host",
+        "operationId": "delete_relays_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/relays/default": {
+      "put": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "Pick the relay for the whole server",
+        "operationId": "put_relays_default",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "For domains without their own.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "description": "The relay host, or null to send directly.",
+                    "nullable": true
+                  }
+                }
+              },
+              "example": {
+                "id": null
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/forwarding-hosts": {
+      "get": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "List forwarding hosts",
+        "operationId": "get_forwarding_hosts",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Servers that forward mail here, so their address isn't held against the original sender.",
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "id": 1,
+                    "host": "mx.example.net",
+                    "kind": "name",
+                    "filter_spam": true,
+                    "note": "Old provider",
+                    "created_at": 1767225600,
+                    "addresses": [
+                      "192.0.2.10"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "Add a forwarding host",
+        "operationId": "post_forwarding_hosts",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "host": {
+                    "type": "string",
+                    "description": "A host name, an address or a network."
+                  },
+                  "filter_spam": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "note": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "host"
+                ]
+              },
+              "example": {
+                "host": "mx.example.net",
+                "note": "Old provider"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 1,
+                  "host": "mx.example.net",
+                  "kind": "name",
+                  "filter_spam": true,
+                  "note": "Old provider",
+                  "created_at": 1767225600,
+                  "addresses": [
+                    "192.0.2.10"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/forwarding-hosts/{id}": {
+      "patch": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "Change a forwarding host",
+        "operationId": "patch_forwarding_hosts_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "filter_spam": {
+                    "type": "boolean"
+                  },
+                  "note": {
+                    "type": "string",
+                    "description": "Cleared when left out."
+                  }
+                },
+                "required": [
+                  "filter_spam"
+                ]
+              },
+              "example": {
+                "filter_spam": false,
+                "note": "Old provider"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 1,
+                  "host": "mx.example.net",
+                  "kind": "name",
+                  "filter_spam": false,
+                  "note": "Old provider",
+                  "created_at": 1767225600,
+                  "addresses": [
+                    "192.0.2.10"
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "Remove a forwarding host",
+        "operationId": "delete_forwarding_hosts_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/tls": {
+      "get": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "See the TLS rules",
+        "operationId": "get_tls",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "The rules set here, and the MTA-STS policies learned from other domains.",
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "policies": [
+                    {
+                      "domain": "example.net",
+                      "policy": "verify",
+                      "note": "",
+                      "created_at": 1767225600
+                    }
+                  ],
+                  "mta_sts": [
+                    {
+                      "domain": "example.net",
+                      "mode": "enforce",
+                      "mx": [
+                        "mx.example.net"
+                      ],
+                      "fetched_at": 1767225600,
+                      "expires_at": 1767830400,
+                      "fresh": true
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/tls/policies/{domain}": {
+      "put": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "Set the TLS rule for a destination",
+        "operationId": "put_tls_policies_domain",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "policy": {
+                    "type": "string",
+                    "description": "Never use TLS, use it when offered, always use it, or always with a checked certificate.",
+                    "enum": [
+                      "none",
+                      "may",
+                      "encrypt",
+                      "verify"
+                    ]
+                  },
+                  "note": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "policy"
+                ]
+              },
+              "example": {
+                "policy": "verify"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "domain": "example.net",
+                  "policy": "verify",
+                  "note": "",
+                  "created_at": 1767225600
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "Remove a TLS rule",
+        "operationId": "delete_tls_policies_domain",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/limits": {
+      "get": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "See all limits",
+        "operationId": "get_limits",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "The server's defaults and each domain's limits.",
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "defaults": {
+                    "send_per_hour": 100,
+                    "send_per_day": 1000
+                  },
+                  "domains": [
+                    {
+                      "quota_bytes": 0,
+                      "default_quota_bytes": 5368709120,
+                      "max_accounts": 50,
+                      "send_per_hour": 0,
+                      "send_per_day": 0,
+                      "domain": "example.com",
+                      "accounts": 4,
+                      "used_bytes": 901120
+                    }
+                  ],
+                  "can_change": true
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/limits/defaults": {
+      "put": {
+        "tags": [
+          "Delivery"
+        ],
+        "summary": "Set the default sending limits",
+        "operationId": "put_limits_defaults",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Recipients on other servers, for each account. 0 means no limit.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "send_per_hour": {
+                    "type": "integer"
+                  },
+                  "send_per_day": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "send_per_hour",
+                  "send_per_day"
+                ]
+              },
+              "example": {
+                "send_per_hour": 100,
+                "send_per_day": 1000
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "send_per_hour": 100,
+                  "send_per_day": 1000
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/spam/lists": {
+      "get": {
+        "tags": [
+          "Spam"
+        ],
+        "summary": "See the server's allow and block lists",
+        "operationId": "get_spam_lists",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Also how many messages the filter has learned from.",
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "lists": [
+                    {
+                      "id": 1,
+                      "kind": "block",
+                      "pattern": "spam.example",
+                      "created_at": 1767225600
+                    }
+                  ],
+                  "bayes": {
+                    "spam": 120,
+                    "ham": 840,
+                    "needed": 50
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Spam"
+        ],
+        "summary": "Allow or block a sender",
+        "operationId": "post_spam_lists",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "For everyone on this server.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "allow",
+                      "block"
+                    ]
+                  },
+                  "pattern": {
+                    "type": "string",
+                    "description": "An address or a domain."
+                  }
+                },
+                "required": [
+                  "kind",
+                  "pattern"
+                ]
+              },
+              "example": {
+                "kind": "block",
+                "pattern": "spam.example"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 1,
+                  "kind": "block",
+                  "pattern": "spam.example",
+                  "created_at": 1767225600
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/spam/lists/{id}": {
+      "delete": {
+        "tags": [
+          "Spam"
+        ],
+        "summary": "Remove a list entry",
+        "operationId": "delete_spam_lists_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/quarantine": {
+      "get": {
+        "tags": [
+          "Spam"
+        ],
+        "summary": "List held messages",
+        "operationId": "get_quarantine",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "For every account.",
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "messages": [
+                    {
+                      "id": 1,
+                      "address": "ana@example.com",
+                      "from": "Prize <x@spam.example>",
+                      "mail_from": "x@spam.example",
+                      "subject": "You won",
+                      "score": 11.5,
+                      "reason": "…",
+                      "size": 4100,
+                      "created_at": 1767225600
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/overview": {
+      "get": {
+        "tags": [
+          "Status and logs"
+        ],
+        "summary": "See how the server is doing",
+        "operationId": "get_overview",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "hostname": "mail.example.com",
+                  "version": "0.1.0",
+                  "uptime_seconds": 86400,
+                  "domains": 1,
+                  "accounts": 4,
+                  "admins": 1,
+                  "without_2fa": 2,
+                  "disabled": 0,
+                  "aliases": 2,
+                  "queue": 0,
+                  "used_bytes": 901120,
+                  "certificate": {
+                    "issuer": "Let's Encrypt",
+                    "self_signed": false,
+                    "not_after": 1775001600,
+                    "days_left": 89
+                  },
+                  "listeners": [
+                    {
+                      "name": "imaps",
+                      "addr": "0.0.0.0:993"
+                    }
+                  ],
+                  "recent": []
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/logs/deliveries": {
+      "get": {
+        "tags": [
+          "Status and logs"
+        ],
+        "summary": "Search the delivery log",
+        "operationId": "get_logs_deliveries",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Newest first. While `next` isn't null there are older entries; pass it as `before`.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Part of an address, server or reply.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "delivered",
+                "deferred",
+                "rejected",
+                "held"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "in",
+                "out",
+                "local"
+              ]
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Only entries from this Unix time on.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "Entries older than this ID: the `next` of the last answer.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "1 to 200.",
+            "schema": {
+              "type": "integer",
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "entries": [
+                    {
+                      "id": 42,
+                      "at": 1767225600,
+                      "direction": "out",
+                      "status": "delivered",
+                      "sender": "ana@example.com",
+                      "recipient": "client@example.net",
+                      "server": "mx.example.net",
+                      "detail": "250 2.0.0 OK"
+                    }
+                  ],
+                  "next": null,
+                  "keep_days": 30
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/logs/logins": {
+      "get": {
+        "tags": [
+          "Status and logs"
+        ],
+        "summary": "Search the sign-in log",
+        "operationId": "get_logs_logins",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Works like the delivery log.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Part of an address, IP address or reason.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "result",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "failed"
+              ]
+            }
+          },
+          {
+            "name": "protocol",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "web",
+                "imap",
+                "smtp",
+                "jmap",
+                "dav",
+                "sieve"
+              ]
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Only entries from this Unix time on.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "Entries older than this ID: the `next` of the last answer.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "1 to 200.",
+            "schema": {
+              "type": "integer",
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "entries": [
+                    {
+                      "id": 7,
+                      "at": 1767225600,
+                      "ok": false,
+                      "address": "ana@example.com",
+                      "protocol": "imap",
+                      "detail": "wrong password",
+                      "ip": "192.0.2.7"
+                    }
+                  ],
+                  "next": null,
+                  "keep_days": 90
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/audit": {
+      "get": {
+        "tags": [
+          "Status and logs"
+        ],
+        "summary": "See what admins changed",
+        "operationId": "get_audit",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Up to 1000.",
+            "schema": {
+              "type": "integer",
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "at": 1767225600,
+                    "actor": "admin@example.com",
+                    "action": "account added",
+                    "detail": "ana@example.com",
+                    "ip": "192.0.2.7"
+                  }
+                ]
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "Status and logs"
+        ],
+        "summary": "Metrics for Prometheus",
+        "operationId": "get_metrics",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "The Prometheus text format, not JSON.",
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "text/plain": {}
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup": {
+      "get": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "See storage, schedules, archives and recent runs",
+        "operationId": "get_backup",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "passphrase_set": true,
+                  "activity": null,
+                  "targets": [],
+                  "schedules": [],
+                  "archives": [],
+                  "runs": []
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/passphrase": {
+      "post": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Set the backup passphrase",
+        "operationId": "post_backup_passphrase",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Archives can't be opened without it. Leave it empty to have one made and returned, this one time.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "passphrase": {
+                    "type": "string"
+                  },
+                  "replace": {
+                    "type": "boolean",
+                    "description": "Needed when one is set already.",
+                    "default": false
+                  }
+                }
+              },
+              "example": {}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "passphrase": "shown-only-this-once"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/targets": {
+      "post": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Add a place for backups",
+        "operationId": "post_backup_targets",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Tries it right away; `test_error` says what went wrong, or is null.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "local",
+                      "s3"
+                    ]
+                  },
+                  "path": {
+                    "type": "string",
+                    "description": "Folder on the server, for `local`."
+                  },
+                  "endpoint": {
+                    "type": "string",
+                    "description": "Address of the S3 service."
+                  },
+                  "region": {
+                    "type": "string"
+                  },
+                  "bucket": {
+                    "type": "string"
+                  },
+                  "prefix": {
+                    "type": "string"
+                  },
+                  "access_key": {
+                    "type": "string"
+                  },
+                  "secret_key": {
+                    "type": "string"
+                  },
+                  "path_style": {
+                    "type": "boolean",
+                    "description": "Bucket name in the path and not the host name.",
+                    "default": true
+                  }
+                },
+                "required": [
+                  "name",
+                  "kind"
+                ]
+              },
+              "example": {
+                "name": "Disk",
+                "kind": "local",
+                "path": "/data/backups"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/targets/{id}": {
+      "delete": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Remove a place for backups",
+        "operationId": "delete_backup_targets_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/targets/{id}/test": {
+      "post": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Test a place for backups",
+        "operationId": "post_backup_targets_id_test",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "ok": true
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/targets/{id}/scan": {
+      "post": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Look for archives in a place",
+        "operationId": "post_backup_targets_id_scan",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Adds the ones this server doesn't know yet.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "found": 3,
+                  "added": 1,
+                  "missing": 0
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/schedules": {
+      "post": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Add a schedule",
+        "operationId": "post_backup_schedules",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "target_id": {
+                    "type": "integer"
+                  },
+                  "scope": {
+                    "type": "string",
+                    "description": "`server`, `domain:example.com` or `account:ana@example.com`."
+                  },
+                  "every": {
+                    "type": "string",
+                    "enum": [
+                      "hourly",
+                      "daily",
+                      "weekly"
+                    ]
+                  },
+                  "at_minute": {
+                    "type": "integer",
+                    "description": "Minute of the day in UTC; minute of the hour for `hourly`."
+                  },
+                  "weekday": {
+                    "type": "integer",
+                    "description": "0 is Monday, for `weekly`.",
+                    "default": 0
+                  },
+                  "full_every": {
+                    "type": "integer",
+                    "description": "How many incremental backups between full ones.",
+                    "default": 6
+                  },
+                  "keep": {
+                    "type": "integer",
+                    "description": "How many to keep."
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                },
+                "required": [
+                  "target_id",
+                  "scope",
+                  "every",
+                  "at_minute",
+                  "keep"
+                ]
+              },
+              "example": {
+                "target_id": 1,
+                "scope": "server",
+                "every": "daily",
+                "at_minute": 180,
+                "keep": 4
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/schedules/{id}": {
+      "put": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Change a schedule",
+        "operationId": "put_backup_schedules_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Give all fields again.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "target_id": {
+                    "type": "integer"
+                  },
+                  "scope": {
+                    "type": "string",
+                    "description": "`server`, `domain:example.com` or `account:ana@example.com`."
+                  },
+                  "every": {
+                    "type": "string",
+                    "enum": [
+                      "hourly",
+                      "daily",
+                      "weekly"
+                    ]
+                  },
+                  "at_minute": {
+                    "type": "integer",
+                    "description": "Minute of the day in UTC; minute of the hour for `hourly`."
+                  },
+                  "weekday": {
+                    "type": "integer",
+                    "description": "0 is Monday, for `weekly`.",
+                    "default": 0
+                  },
+                  "full_every": {
+                    "type": "integer",
+                    "description": "How many incremental backups between full ones.",
+                    "default": 6
+                  },
+                  "keep": {
+                    "type": "integer",
+                    "description": "How many to keep."
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                },
+                "required": [
+                  "target_id",
+                  "scope",
+                  "every",
+                  "at_minute",
+                  "keep"
+                ]
+              },
+              "example": {
+                "target_id": 1,
+                "scope": "server",
+                "every": "daily",
+                "at_minute": 180,
+                "keep": 4
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Remove a schedule",
+        "operationId": "delete_backup_schedules_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/schedules/{id}/run": {
+      "post": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Run a schedule now",
+        "operationId": "post_backup_schedules_id_run",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "queued"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/run": {
+      "post": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Start a backup",
+        "operationId": "post_backup_run",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Runs in the background; `GET /backup` shows how it goes.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "target_id": {
+                    "type": "integer"
+                  },
+                  "scope": {
+                    "type": "string",
+                    "description": "`server`, `domain:example.com` or `account:ana@example.com`."
+                  }
+                },
+                "required": [
+                  "target_id",
+                  "scope"
+                ]
+              },
+              "example": {
+                "target_id": 1,
+                "scope": "server"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "started"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/archives/{id}/verify": {
+      "post": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Check an archive",
+        "operationId": "post_backup_archives_id_verify",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Runs in the background.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "passphrase": {
+                    "type": "string",
+                    "description": "Only for archives made with another passphrase."
+                  }
+                }
+              },
+              "example": {}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "started"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/archives/{id}/restore": {
+      "post": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Restore from an archive",
+        "operationId": "post_backup_archives_id_restore",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Choose mailboxes or a domain, not both. Runs in the background.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "accounts": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Mailboxes to restore."
+                  },
+                  "domain": {
+                    "type": "string",
+                    "description": "Or a whole domain."
+                  },
+                  "mode": {
+                    "type": "string",
+                    "description": "For mailboxes that exist already: stop with an error, replace them, or add the messages they miss.",
+                    "enum": [
+                      "new",
+                      "replace",
+                      "merge"
+                    ]
+                  },
+                  "passphrase": {
+                    "type": "string",
+                    "description": "Only for archives made with another passphrase."
+                  }
+                },
+                "required": [
+                  "mode"
+                ]
+              },
+              "example": {
+                "accounts": [
+                  "ana@example.com"
+                ],
+                "mode": "merge"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "started"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/archives/{id}/download": {
+      "get": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Download an archive",
+        "operationId": "get_backup_archives_id_download",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "The file is encrypted.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/backup/archives/{id}": {
+      "delete": {
+        "tags": [
+          "Backups"
+        ],
+        "summary": "Delete an archive",
+        "operationId": "delete_backup_archives_id",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/sync/settings": {
+      "get": {
+        "tags": [
+          "Mail import"
+        ],
+        "summary": "See the import settings",
+        "operationId": "get_sync_settings",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "users_allowed": true,
+                  "concurrency": 2
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Mail import"
+        ],
+        "summary": "Change the import settings",
+        "operationId": "put_sync_settings",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "users_allowed": {
+                    "type": "boolean",
+                    "description": "People may import mail into their own accounts."
+                  },
+                  "concurrency": {
+                    "type": "integer",
+                    "description": "Jobs at a time."
+                  }
+                },
+                "required": [
+                  "users_allowed",
+                  "concurrency"
+                ]
+              },
+              "example": {
+                "users_allowed": true,
+                "concurrency": 2
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "users_allowed": true,
+                  "concurrency": 2
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "apiKey": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "What went wrong",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "error": {
+                  "type": "string"
+                }
+              }
+            },
+            "example": {
+              "error": "account not found"
+            }
+          }
+        }
+      }
+    }
+  }
+}

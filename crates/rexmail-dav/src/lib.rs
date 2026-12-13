@@ -39,7 +39,7 @@ pub mod vcard;
 pub mod vobject;
 pub mod xml;
 
-pub use panel::{CollectionInfo, PanelError, ShareInfo};
+pub use panel::{CollectionInfo, ContactHit, EventHit, PanelError, ShareInfo};
 
 use axum::{
     Router,
