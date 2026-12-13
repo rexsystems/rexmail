@@ -95,12 +95,29 @@ impl RateLimiter {
         }
     }
 
+    /// The key failures count under: the address itself for IPv4, and its
+    /// /64 network for IPv6, where one machine can use any of 2^64
+    /// addresses.
+    fn key(ip: IpAddr) -> IpAddr {
+        match ip {
+            IpAddr::V4(_) => ip,
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => IpAddr::V4(v4),
+                None => {
+                    let s = v6.segments();
+                    IpAddr::V6(std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+                }
+            },
+        }
+    }
+
     fn map(&self) -> std::sync::MutexGuard<'_, HashMap<IpAddr, Entry>> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// True when this IP address may try to log in now.
     pub fn allowed(&self, ip: IpAddr) -> bool {
+        let ip = Self::key(ip);
         let now = Instant::now();
         let mut map = self.map();
         match map.get(&ip) {
@@ -118,6 +135,7 @@ impl RateLimiter {
 
     /// Counts a failure. True when it is the one that gets `ip` blocked.
     pub fn record_failure(&self, ip: IpAddr) -> bool {
+        let ip = Self::key(ip);
         let now = Instant::now();
         let mut map = self.map();
         if map.len() > 100_000 {
@@ -143,9 +161,10 @@ impl RateLimiter {
         blocked
     }
 
-    pub fn record_success(&self, ip: IpAddr) {
-        self.map().remove(&ip);
-    }
+    /// A good login doesn't wipe earlier failures: someone with an account
+    /// of their own could otherwise guess at other accounts forever,
+    /// logging in to their own between guesses. Failures still age out.
+    pub fn record_success(&self, _ip: IpAddr) {}
 }
 
 #[cfg(test)]
@@ -184,6 +203,24 @@ mod tests {
         assert!(blocked, "the last failure blocks the address");
         assert!(!l.allowed(ip));
         assert!(l.allowed(other));
+        // A good login elsewhere doesn't lift the block.
+        l.record_success(ip);
+        assert!(!l.allowed(ip));
+    }
+
+    #[test]
+    fn ipv6_counts_per_network() {
+        let l = RateLimiter::new(2, Duration::from_secs(60));
+        let a: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:ffff::9".parse().unwrap();
+        let elsewhere: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        l.record_failure(a);
+        assert!(l.record_failure(b));
+        assert!(!l.allowed(a));
+        assert!(l.allowed(elsewhere));
+        let mapped: IpAddr = "::ffff:192.0.2.7".parse().unwrap();
+        l.record_failure(mapped);
+        assert!(l.record_failure("192.0.2.7".parse().unwrap()));
     }
 }
 
@@ -325,12 +362,9 @@ impl Authenticator {
         })
         .await
         .unwrap_or((LoginResult::BadCredentials, "the check failed"));
-        match result {
-            LoginResult::BadCredentials => {
-                let why = self.count_failure(ip, why);
-                self.log(ip, LoginVia::Panel, typed, false, why).await;
-            }
-            _ => self.limiter.record_success(ip),
+        if result == LoginResult::BadCredentials {
+            let why = self.count_failure(ip, why);
+            self.log(ip, LoginVia::Panel, typed, false, why).await;
         }
         result
     }
@@ -382,10 +416,7 @@ impl Authenticator {
         .unwrap_or((LoginResult::BadCredentials, "the check failed"));
         let detail = match result {
             LoginResult::BadCredentials => self.count_failure(ip, how),
-            _ => {
-                self.limiter.record_success(ip);
-                how.to_owned()
-            }
+            _ => how.to_owned(),
         };
         let ok = matches!(result, LoginResult::Ok(_));
         self.log(ip, via, typed, ok, detail).await;

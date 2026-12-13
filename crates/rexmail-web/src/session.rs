@@ -136,6 +136,7 @@ impl FromRequestParts<Arc<WebContext>> for User {
         let info = ctx
             .store
             .account_info(session.account_id)?
+            .filter(|i| !i.disabled)
             .ok_or_else(ApiError::unauthorized)?;
         Ok(User {
             info,
