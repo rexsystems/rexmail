@@ -397,12 +397,14 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         limits.auth_failures_per_ip,
         Duration::from_secs(limits.auth_block_seconds),
     ));
-    let delivery = Arc::new(rexmail_delivery::Delivery::new(
-        store.clone(),
-        &config.server.hostname,
-    ));
-    let queue_wake = delivery.queue_wake.clone();
     let fc = &config.filter;
+    let virus_scan = antivirus(&fc.antivirus)?;
+    let delivery = Arc::new(rexmail_delivery::Delivery {
+        // Mail sent from the webmail and the APIs is scanned like SMTP's.
+        antivirus: virus_scan.clone(),
+        ..rexmail_delivery::Delivery::new(store.clone(), &config.server.hostname)
+    });
+    let queue_wake = delivery.queue_wake.clone();
     let filter = if fc.check_senders || fc.spam {
         let f = rexmail_filter::Filter::with_system_dns(rexmail_filter::FilterConfig {
             hostname: config.server.hostname.clone(),
@@ -442,7 +444,7 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
                 skip_loopback: true,
             }
         }),
-        antivirus: antivirus(&fc.antivirus)?,
+        antivirus: virus_scan,
     });
 
     let mut tasks = tokio::task::JoinSet::new();

@@ -38,6 +38,18 @@ pub struct Delivery {
     pub dkim: Signer,
     /// Wakes the queue runner when new outbound mail is waiting.
     pub queue_wake: Arc<Notify>,
+    /// Scans mail sent from the webmail and the APIs. `None`, the
+    /// default, scans nothing.
+    pub antivirus: Option<Antivirus>,
+}
+
+/// Virus scanning settings.
+#[derive(Debug, Clone)]
+pub struct Antivirus {
+    pub clamd: rexmail_filter::antivirus::Clamd,
+    /// When clamd can't be reached or can't scan a message: `true` refuses
+    /// it for now, `false` takes the message unscanned.
+    pub retry_on_error: bool,
 }
 
 /// One accepted recipient.
@@ -96,6 +108,10 @@ pub enum SubmitError {
     TooManyRecipients,
     #[error("{0}")]
     SendLimit(SendLimitHit),
+    #[error("the message carries a virus ({0})")]
+    Virus(String),
+    #[error("the message couldn't be scanned for viruses, try again later")]
+    ScanFailed,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -214,6 +230,30 @@ impl Delivery {
             hostname: hostname.to_owned(),
             dkim: Signer::new(),
             queue_wake: Arc::new(Notify::new()),
+            antivirus: None,
+        }
+    }
+
+    /// Scans a message a signed-in account sends, when scanning is on.
+    async fn scan(&self, account_id: i64, message: &[u8]) -> Result<(), SubmitError> {
+        use rexmail_filter::antivirus::Scan;
+        let Some(av) = &self.antivirus else {
+            return Ok(());
+        };
+        match av.clamd.scan(message).await {
+            Ok(Scan::Clean) => Ok(()),
+            Ok(Scan::Infected(name)) => {
+                warn!(account_id, virus = %name, "refused to send a message with a virus");
+                Err(SubmitError::Virus(name))
+            }
+            Err(e) if av.retry_on_error => {
+                warn!(account_id, "virus scan failed, not sending: {e}");
+                Err(SubmitError::ScanFailed)
+            }
+            Err(e) => {
+                warn!(account_id, "virus scan failed, sending unscanned: {e}");
+                Ok(())
+            }
         }
     }
 
@@ -796,6 +836,7 @@ impl Delivery {
         if rcpts.len() > MAX_RECIPIENTS {
             return Err(SubmitError::TooManyRecipients);
         }
+        self.scan(account_id, &message).await?;
         let this = self.clone();
         self.store
             .clone()
@@ -1183,6 +1224,121 @@ if envelope :detail :matches "to" "?*" { fileinto :create "${0}"; }
         assert_eq!(inbox_texts(st, b, "receipts").len(), 1);
         inbound(&dl, "bob@example.com").unwrap();
         assert_eq!(inbox_texts(st, b, "INBOX").len(), 1);
+    }
+
+    /// A stand-in for clamd that finds a "virus" in any message holding
+    /// TEST-VIRUS-MARKER.
+    async fn fake_clamd() -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let mut cmd = [0u8; 10];
+                    s.read_exact(&mut cmd).await.unwrap();
+                    let mut got = Vec::new();
+                    loop {
+                        let mut len = [0u8; 4];
+                        s.read_exact(&mut len).await.unwrap();
+                        let n = u32::from_be_bytes(len) as usize;
+                        if n == 0 {
+                            break;
+                        }
+                        let mut b = vec![0; n];
+                        s.read_exact(&mut b).await.unwrap();
+                        got.extend(b);
+                    }
+                    let found = got.windows(17).any(|w| w == b"TEST-VIRUS-MARKER");
+                    let answer: &[u8] = if found {
+                        b"stream: Test-Marker FOUND\0"
+                    } else {
+                        b"stream: OK\0"
+                    };
+                    s.write_all(answer).await.unwrap();
+                });
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn webmail_sends_are_scanned_for_viruses() {
+        use rexmail_filter::antivirus::{Clamd, ClamdAddr};
+        let (_d, dl, a, b) = setup();
+        let clamd = fake_clamd().await;
+        let mut d = Delivery::new(dl.store.clone(), "mail.example.com");
+        d.antivirus = Some(Antivirus {
+            clamd: Clamd::new(
+                ClamdAddr::Tcp(clamd.to_string()),
+                std::time::Duration::from_secs(5),
+            ),
+            retry_on_error: true,
+        });
+        let dl = Arc::new(d);
+        let mut bad = msg("alice@example.com");
+        bad.extend_from_slice(b"TEST-VIRUS-MARKER\r\n");
+        let e = dl
+            .submit(a, vec!["bob@example.com".into()], bad, "HTTPSA", false)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, SubmitError::Virus(n) if n == "Test-Marker"),
+            "{e}"
+        );
+        assert!(inbox_texts(&dl.store, b, "INBOX").is_empty());
+
+        dl.submit(
+            a,
+            vec!["bob@example.com".into()],
+            msg("alice@example.com"),
+            "HTTPSA",
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(inbox_texts(&dl.store, b, "INBOX").len(), 1);
+
+        // Scanner down: refused for now, or sent unscanned, as configured.
+        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead);
+        let mut d = Delivery::new(dl.store.clone(), "mail.example.com");
+        d.antivirus = Some(Antivirus {
+            clamd: Clamd::new(
+                ClamdAddr::Tcp(dead_addr.to_string()),
+                std::time::Duration::from_secs(5),
+            ),
+            retry_on_error: true,
+        });
+        let mut dl = Arc::new(d);
+        let e = dl
+            .submit(
+                a,
+                vec!["bob@example.com".into()],
+                msg("alice@example.com"),
+                "HTTPSA",
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(e, SubmitError::ScanFailed), "{e}");
+        Arc::get_mut(&mut dl)
+            .unwrap()
+            .antivirus
+            .as_mut()
+            .unwrap()
+            .retry_on_error = false;
+        dl.submit(
+            a,
+            vec!["bob@example.com".into()],
+            msg("alice@example.com"),
+            "HTTPSA",
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(inbox_texts(&dl.store, b, "INBOX").len(), 2);
     }
 
     #[tokio::test]

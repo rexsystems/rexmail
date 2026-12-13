@@ -327,6 +327,16 @@ fn send_error(e: SubmitError) -> MethodResult<Value> {
             "description": "there's no such mailbox on this server",
         }),
         SubmitError::SendLimit(hit) => set_error("forbiddenToSend", hit.to_string()),
+        SubmitError::Virus(name) => set_error(
+            "forbiddenToSend",
+            format!("the message carries a virus ({name})"),
+        ),
+        SubmitError::ScanFailed => {
+            return Err(MethodError::new(
+                "serverUnavailable",
+                "the message couldn't be scanned for viruses, try again later",
+            ));
+        }
         SubmitError::Store(e) => return Err(e.into()),
     })
 }

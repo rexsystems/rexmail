@@ -1449,6 +1449,9 @@ impl From<SubmitError> for ApiError {
                 ApiError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, m)
             }
             SubmitError::Store(e) => ApiError::from(e),
+            SubmitError::ScanFailed => {
+                ApiError::new(axum::http::StatusCode::SERVICE_UNAVAILABLE, e.to_string())
+            }
             other => ApiError::bad_request(other.to_string()),
         }
     }

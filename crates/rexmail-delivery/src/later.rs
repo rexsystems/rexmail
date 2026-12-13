@@ -158,6 +158,13 @@ impl Delivery {
                 Err(SubmitError::SendLimit(hit)) if m.attempts < MAX_ATTEMPTS => self
                     .store
                     .scheduled_retry(m.id, now() + RETRY_AFTER_LIMIT, &hit.to_string()),
+                Err(SubmitError::ScanFailed) if m.attempts < MAX_ATTEMPTS => {
+                    self.store.scheduled_retry(
+                        m.id,
+                        now() + RETRY_AFTER_LIMIT,
+                        &SubmitError::ScanFailed.to_string(),
+                    )
+                }
                 Err(e) => {
                     warn!(
                         account_id = m.account_id,

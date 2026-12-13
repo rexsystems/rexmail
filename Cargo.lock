@@ -3110,6 +3110,7 @@ dependencies = [
  "jiff 1.1.1",
  "mail-parser 1.0.4",
  "rexmail-auth",
+ "rexmail-filter",
  "rexmail-mailauth",
  "rexmail-metrics",
  "rexmail-rules",

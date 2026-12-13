@@ -83,14 +83,8 @@ pub struct SmtpContext {
     pub antivirus: Option<Antivirus>,
 }
 
-/// Virus scanning settings.
-#[derive(Debug, Clone)]
-pub struct Antivirus {
-    pub clamd: rexmail_filter::antivirus::Clamd,
-    /// When clamd can't be reached or can't scan a message: `true` asks
-    /// the sender to try again later, `false` takes the message unscanned.
-    pub retry_on_error: bool,
-}
+/// Virus scanning settings, shared with mail sent from the webmail.
+pub use rexmail_delivery::Antivirus;
 
 /// Greylisting: a sender, its network and a recipient seen for the first
 /// time are told to come back later. Real mail servers retry; much spam
