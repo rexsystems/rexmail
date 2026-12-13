@@ -219,6 +219,25 @@ impl Store {
             .next())
     }
 
+    /// Whether `account` may read a message stored as `blob` in a folder
+    /// that `owner` shares with it.
+    pub fn shared_blob(&self, account: i64, owner: i64, blob: &str) -> Result<bool> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT 1 FROM messages m
+                 JOIN mailboxes b ON b.id = m.mailbox_id
+                 JOIN mailbox_acl a ON a.mailbox_id = b.id
+                 WHERE m.blob = ?3 AND b.account_id = ?2 AND a.account_id = ?1
+                   AND instr(a.rights, 'l') > 0 AND instr(a.rights, 'r') > 0
+                 LIMIT 1",
+                params![account, owner, blob],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// What an account may do in a folder: everything in its own, what it
     /// was given in a shared one, and `None` otherwise.
     pub fn rights_on(&self, account: i64, mailbox_id: i64) -> Result<Option<String>> {

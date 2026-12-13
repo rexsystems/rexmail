@@ -47,7 +47,8 @@ fn invalid_props(props: &[&str], description: &str) -> Value {
     })
 }
 
-/// A folder id the client gave, resolved and checked against the account.
+/// A folder id the client gave, resolved and checked against the account:
+/// in a folder someone shares, mail can only be added with the `i` right.
 fn own_mailbox(call: &Call<'_>, id: &str) -> MethodResult<Option<i64>> {
     let Some(n) = call.resolve(id).and_then(|s| parse_id(s, 'm')) else {
         return Ok(None);
@@ -55,8 +56,30 @@ fn own_mailbox(call: &Call<'_>, id: &str) -> MethodResult<Option<i64>> {
     Ok(call
         .st()
         .mailbox_by_id(n)?
-        .filter(|m| m.account_id == call.account())
+        .filter(|m| m.account_id == call.account() && call.may(m.id, 'l'))
         .map(|m| m.id))
+}
+
+fn forbidden() -> Value {
+    set_error("forbidden", "the folder's owner doesn't allow that")
+}
+
+/// Whether the signed-in account may change `old` flags to `new` in a
+/// folder: `s` for the seen flag, `t` for deleted, `w` for the rest.
+fn may_set_flags(call: &Call<'_>, mailbox: i64, old: &[String], new: &[String]) -> bool {
+    let has = |l: &[String], f: &str| l.iter().any(|x| x.eq_ignore_ascii_case(f));
+    let mut changed: Vec<&String> = old.iter().filter(|f| !has(new, f)).collect();
+    changed.extend(new.iter().filter(|f| !has(old, f)));
+    changed.iter().all(|f| {
+        let right = if f.eq_ignore_ascii_case("\\Seen") {
+            's'
+        } else if f.eq_ignore_ascii_case("\\Deleted") {
+            't'
+        } else {
+            'w'
+        };
+        call.may(mailbox, right)
+    })
 }
 
 /// The one folder a `mailboxIds` object names.
@@ -89,7 +112,7 @@ fn one_mailbox(call: &Call<'_>, v: &Value) -> MethodResult<Result<i64, Value>> {
 
 fn email_by_id(call: &Call<'_>, id: &str) -> MethodResult<Option<MessageMeta>> {
     match parse_id(id, 'e') {
-        Some(n) => Ok(call.st().message_by_id(call.account(), n)?),
+        Some(n) => Ok(call.message(n)?),
         None => Ok(None),
     }
 }
@@ -101,6 +124,11 @@ pub(crate) fn set(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
     let sa = set_args(call, args)?;
     let mut res = SetResult::default();
     for (cid, obj) in sa.create {
+        // New mail goes in through the owner's own account.
+        if call.shared.is_some() {
+            res.not_created.insert(cid, forbidden());
+            continue;
+        }
         match create(call, &obj)? {
             Ok(created) => {
                 if let Some(id) = created.get("id").and_then(Value::as_str) {
@@ -129,6 +157,9 @@ pub(crate) fn set(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
                 res.not_destroyed
                     .insert(id, set_error("notFound", "no such message"));
             }
+            Some(m) if !(call.may(m.mailbox_id, 't') && call.may(m.mailbox_id, 'e')) => {
+                res.not_destroyed.insert(id, forbidden());
+            }
             Some(m) => {
                 let mut flags = m.flags.clone();
                 if !flags.iter().any(|f| f.eq_ignore_ascii_case("\\Deleted")) {
@@ -141,7 +172,7 @@ pub(crate) fn set(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
         }
     }
     let new = call.state(ChangeKind::Email)?;
-    Ok(res.into_json(call.user.account_id(), old, new))
+    Ok(res.into_json(call.account_id(), old, new))
 }
 
 fn update(
@@ -215,11 +246,22 @@ fn update(
             }
         }
     }
+    let moving = target.is_some_and(|to| to != m.mailbox_id);
+    if keywords_changed && flags != m.flags && !may_set_flags(call, m.mailbox_id, &m.flags, &flags)
+    {
+        return Ok(Err(forbidden()));
+    }
+    if let Some(to) = target
+        && moving
+        && !(call.may(m.mailbox_id, 't') && call.may(m.mailbox_id, 'e') && call.may(to, 'i'))
+    {
+        return Ok(Err(forbidden()));
+    }
     if keywords_changed && flags != m.flags {
         call.st().set_flags(m.mailbox_id, m.uid, &flags)?;
     }
     if let Some(to) = target
-        && to != m.mailbox_id
+        && moving
     {
         call.st().move_messages(m.mailbox_id, &[m.uid], to)?;
     }
@@ -696,7 +738,7 @@ pub(crate) fn import(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodRe
         }
     };
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "oldState": old,
         "newState": new,
         "created": nul(created),

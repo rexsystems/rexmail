@@ -585,3 +585,154 @@ async fn quotas() {
         .await;
     assert_eq!(set["notCreated"]["d"]["type"], "overQuota", "{set}");
 }
+
+impl Jmap {
+    async fn on(&self, account: &str, name: &str, mut args: Value) -> Value {
+        args["accountId"] = json!(account);
+        let r = self.call(json!([[name, args, "0"]])).await;
+        r[0].clone()
+    }
+}
+
+#[tokio::test]
+async fn folders_others_share_show_as_their_accounts() {
+    let s = start().await;
+    let st = &s.store;
+    let mihai_id = st
+        .account_by_address("mihai@example.com")
+        .unwrap()
+        .unwrap()
+        .id;
+    deliver(st, "mihai@example.com", "Shared hello", "for the team");
+    deliver(st, "mihai@example.com", "Secret", "just mine");
+    let inbox = st.mailbox(mihai_id, "INBOX").unwrap().unwrap();
+    let private = st.create_mailbox(mihai_id, "Private").unwrap();
+    let secret_uid = st
+        .messages(inbox.id)
+        .unwrap()
+        .into_iter()
+        .max_by_key(|m| m.uid)
+        .unwrap()
+        .uid;
+    st.move_messages(inbox.id, &[secret_uid], private.id)
+        .unwrap();
+    st.share_mailbox(mihai_id, "INBOX", "ana@example.com", "lrs")
+        .unwrap();
+
+    let mihai = Jmap::new(&s, "mihai@example.com").await;
+    let own = mihai
+        .one(
+            "Email/query",
+            json!({ "filter": { "inMailbox": format!("m{}", private.id) } }),
+        )
+        .await;
+    let secret = own["ids"][0].as_str().unwrap().to_owned();
+    let secret_blob = mihai
+        .one(
+            "Email/get",
+            json!({ "ids": [&secret], "properties": ["blobId"] }),
+        )
+        .await["list"][0]["blobId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let ana = Jmap::new(&s, "ana@example.com").await;
+    let session: Value = ana
+        .c
+        .get(format!("{}/jmap/session", s.url))
+        .header("authorization", &ana.auth)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let shared = format!("a{mihai_id}");
+    let acc = &session["accounts"][&shared];
+    assert_eq!(acc["name"], "mihai@example.com", "{session}");
+    assert_eq!(acc["isPersonal"], false);
+    assert!(acc["accountCapabilities"]["urn:ietf:params:jmap:submission"].is_null());
+
+    // Only the shared folder shows, with the rights it was shared with.
+    let mb = ana.on(&shared, "Mailbox/get", json!({ "ids": null })).await;
+    let list = mb[1]["list"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{mb}");
+    assert_eq!(list[0]["role"], "inbox");
+    assert_eq!(list[0]["totalEmails"], 1);
+    assert_eq!(list[0]["myRights"]["mayReadItems"], true);
+    assert_eq!(list[0]["myRights"]["maySetSeen"], true);
+    assert_eq!(list[0]["myRights"]["maySetKeywords"], false);
+    assert_eq!(list[0]["myRights"]["mayRemoveItems"], false);
+
+    let q = ana.on(&shared, "Email/query", json!({})).await;
+    let ids = q[1]["ids"].as_array().unwrap().clone();
+    assert_eq!(ids.len(), 1, "{q}");
+    let id = ids[0].as_str().unwrap().to_owned();
+    let got = ana
+        .on(
+            &shared,
+            "Email/get",
+            json!({ "ids": [&id, &secret], "properties": ["subject", "blobId"] }),
+        )
+        .await;
+    assert_eq!(got[1]["list"][0]["subject"], "Shared hello");
+    assert_eq!(got[1]["notFound"], json!([secret]));
+    let blob = got[1]["list"][0]["blobId"].as_str().unwrap().to_owned();
+    let dl = |b: String| {
+        ana.c
+            .get(format!("{}/jmap/download/{shared}/{b}/m.eml", s.url))
+            .header("authorization", &ana.auth)
+            .send()
+    };
+    assert_eq!(dl(blob).await.unwrap().status(), 200);
+    assert_eq!(dl(secret_blob).await.unwrap().status(), 404);
+
+    // Marking read is allowed; flagging, deleting and new folders aren't.
+    let set = ana
+        .on(
+            &shared,
+            "Email/set",
+            json!({
+                "update": { &id: { "keywords/$seen": true } },
+                "destroy": [&id],
+            }),
+        )
+        .await;
+    assert!(set[1]["updated"].get(&id).is_some(), "{set}");
+    assert_eq!(set[1]["notDestroyed"][&id]["type"], "forbidden");
+    let set = ana
+        .on(
+            &shared,
+            "Email/set",
+            json!({ "update": { &id: { "keywords/$flagged": true } } }),
+        )
+        .await;
+    assert_eq!(set[1]["notUpdated"][&id]["type"], "forbidden", "{set}");
+    let set = ana
+        .on(
+            &shared,
+            "Mailbox/set",
+            json!({ "create": { "n": { "name": "Mine now" } } }),
+        )
+        .await;
+    assert_eq!(set[1]["notCreated"]["n"]["type"], "forbidden", "{set}");
+
+    let m = st.messages(inbox.id).unwrap();
+    assert!(m[0].flags.iter().any(|f| f == "\\Seen"));
+    assert!(!m[0].flags.iter().any(|f| f == "\\Flagged"));
+
+    // Sending, identities and changes since an old state stay with the owner.
+    let r = ana.on(&shared, "Identity/get", json!({})).await;
+    assert_eq!(r[1]["type"], "accountNotSupportedByMethod", "{r:?}");
+    let r = ana
+        .on(&shared, "Email/changes", json!({ "sinceState": "0" }))
+        .await;
+    assert_eq!(r[1]["type"], "cannotCalculateChanges", "{r:?}");
+
+    // Once the folder isn't shared, the account is gone.
+    st.share_mailbox(mihai_id, "INBOX", "ana@example.com", "")
+        .unwrap();
+    let r = ana.on(&shared, "Email/query", json!({})).await;
+    assert_eq!(r[1]["type"], "accountNotFound", "{r:?}");
+}

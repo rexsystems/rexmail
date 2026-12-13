@@ -286,16 +286,59 @@ fn json_response(v: &Value) -> Response {
 
 /// The session state: changes when the account's identities or address
 /// change. Neither changes often, so it's a short hash of them.
-fn session_state(user: &JmapUser) -> String {
-    let h = Sha256::digest(format!("{}\0{}", user.address, user.display_name));
+/// The session's state: it changes when the name or the accounts that
+/// share folders with this one change, so clients fetch it again.
+fn session_state(user: &JmapUser, owners: &[(i64, String, bool)]) -> String {
+    let mut s = format!("{}\0{}", user.address, user.display_name);
+    for (id, _, ro) in owners {
+        s.push_str(&format!("\0{id}:{ro}"));
+    }
+    let h = Sha256::digest(s);
     hex::encode(&h[..6])
 }
+
+/// The people who share folders with this account: their id, address
+/// and whether everything they share is read-only.
+fn sharers(st: &Store, account: i64) -> rexmail_store::Result<Vec<(i64, String, bool)>> {
+    let mut out: Vec<(i64, String, bool)> = Vec::new();
+    for sh in st.shared_with(account)? {
+        let writes = sh.rights.chars().any(|c| "swipte".contains(c));
+        match out.iter_mut().find(|(id, ..)| *id == sh.mailbox.account_id) {
+            Some(o) => o.2 &= !writes,
+            None => out.push((sh.mailbox.account_id, sh.owner, !writes)),
+        }
+    }
+    Ok(out)
+}
+
+/// Methods that work on an account that shares folders with this one.
+const SHARED_METHODS: &[&str] = &[
+    "Mailbox/get",
+    "Mailbox/changes",
+    "Mailbox/query",
+    "Mailbox/queryChanges",
+    "Mailbox/set",
+    "Email/get",
+    "Email/changes",
+    "Email/query",
+    "Email/queryChanges",
+    "Email/set",
+    "Thread/get",
+    "Thread/changes",
+    "SearchSnippet/get",
+];
 
 async fn session(State(ctx): State<Arc<WebContext>>, user: JmapUser) -> Response {
     let base = ctx.public_url.trim_end_matches('/');
     let aid = user.account_id();
     let max_upload = blob::MAX_UPLOAD;
-    let body = json!({
+    let id = user.id;
+    let owners = ctx
+        .store
+        .run(move |st| sharers(st, id))
+        .await
+        .unwrap_or_default();
+    let mut body = json!({
         "capabilities": {
             CORE: {
                 "maxSizeUpload": max_upload,
@@ -339,8 +382,26 @@ async fn session(State(ctx): State<Arc<WebContext>>, user: JmapUser) -> Response
         "downloadUrl": format!("{base}/jmap/download/{{accountId}}/{{blobId}}/{{name}}?type={{type}}"),
         "uploadUrl": format!("{base}/jmap/upload/{{accountId}}"),
         "eventSourceUrl": format!("{base}/jmap/eventsource?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"),
-        "state": session_state(&user),
+        "state": session_state(&user, &owners),
     });
+    // Folders others share show as their accounts, holding just those.
+    for (id, address, read_only) in &owners {
+        body["accounts"][format!("a{id}")] = json!({
+            "name": address,
+            "isPersonal": false,
+            "isReadOnly": read_only,
+            "accountCapabilities": {
+                MAIL: {
+                    "maxMailboxesPerEmail": 1,
+                    "maxMailboxDepth": 10,
+                    "maxSizeMailboxName": 100,
+                    "maxSizeAttachmentsPerEmail": ctx.max_message_size,
+                    "emailQuerySortOptions": email::SORT_OPTIONS,
+                    "mayCreateTopLevelMailbox": false,
+                },
+            },
+        });
+    }
     json_response(&body)
 }
 
@@ -355,6 +416,12 @@ pub(crate) struct Call<'a> {
     pub created: HashMap<String, String>,
     /// For the few calls that must wait on async work (sending mail).
     pub rt: tokio::runtime::Handle,
+    /// The account the current method works on: the signed-in one, or
+    /// one that shares folders with it.
+    pub owner: i64,
+    /// For another person's account, the folders they share with the
+    /// signed-in one and the rights on each.
+    pub shared: Option<HashMap<i64, String>>,
 }
 
 impl Call<'_> {
@@ -362,14 +429,71 @@ impl Call<'_> {
         &self.ctx.store
     }
 
+    /// The account whose data the current method works on.
     pub fn account(&self) -> i64 {
-        self.user.id
+        self.owner
+    }
+
+    /// The `accountId` of the current method's answers.
+    pub fn account_id(&self) -> String {
+        format!("a{}", self.owner)
+    }
+
+    /// Whether the signed-in account holds `right` (an RFC 4314 letter)
+    /// on a folder of the current account: always in its own.
+    pub fn may(&self, mailbox: i64, right: char) -> bool {
+        match &self.shared {
+            None => true,
+            Some(m) => m.get(&mailbox).is_some_and(|r| r.contains(right)),
+        }
+    }
+
+    /// A message of the current account the signed-in one may read.
+    pub fn message(&self, id: i64) -> MethodResult<Option<rexmail_store::MessageMeta>> {
+        Ok(self
+            .st()
+            .message_by_id(self.owner, id)?
+            .filter(|m| self.may(m.mailbox_id, 'r')))
+    }
+
+    /// Picks the account a method works on from its `accountId`.
+    fn scope(&mut self, name: &str, args: &Map<String, Value>) -> MethodResult<()> {
+        self.owner = self.user.id;
+        self.shared = None;
+        let Some(Value::String(a)) = args.get("accountId") else {
+            return Ok(());
+        };
+        let Some(id) = a.strip_prefix('a').and_then(|n| n.parse::<i64>().ok()) else {
+            return Ok(());
+        };
+        if id == self.user.id {
+            return Ok(());
+        }
+        let rights: HashMap<i64, String> = self
+            .st()
+            .shared_with(self.user.id)?
+            .into_iter()
+            .filter(|s| s.mailbox.account_id == id)
+            .map(|s| (s.mailbox.id, s.rights))
+            .collect();
+        if rights.is_empty() {
+            return Ok(());
+        }
+        if !SHARED_METHODS.contains(&name) {
+            return Err(MethodError::new(
+                "accountNotSupportedByMethod",
+                "folders others share can't be used with this method",
+            ));
+        }
+        self.owner = id;
+        self.shared = Some(rights);
+        Ok(())
     }
 
     /// Checks the `accountId` argument.
     pub fn check_account(&self, args: &Map<String, Value>) -> MethodResult<()> {
         match args.get("accountId") {
-            Some(Value::String(a)) if *a == self.user.account_id() => Ok(()),
+            Some(Value::String(a)) if *a == self.account_id() => Ok(()),
             Some(Value::String(_)) => Err(MethodError::new(
                 "accountNotFound",
                 "this login has no such account",
@@ -483,6 +607,17 @@ pub(crate) fn changes(
             _ => return Err(MethodError::invalid("maxChanges must be a positive number")),
         },
     };
+    // The change log covers all of another person's mail, not just what
+    // they share, so a shared account can only say "nothing changed".
+    if call.shared.is_some() {
+        let now = call.st().change_state(call.account(), kind)?;
+        if now != since {
+            return Err(MethodError::new(
+                "cannotCalculateChanges",
+                "fetch the shared folders again",
+            ));
+        }
+    }
     let c = call
         .st()
         .changes_since(call.account(), kind, since, max)?
@@ -494,7 +629,7 @@ pub(crate) fn changes(
         })?;
     let ids = |v: &[i64]| v.iter().map(|i| prefix(*i)).collect::<Vec<_>>();
     let mut out = json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "oldState": since.to_string(),
         "newState": c.new_state.to_string(),
         "hasMoreChanges": c.has_more,
@@ -513,6 +648,7 @@ pub(crate) fn changes(
 pub(crate) type Responses = Vec<(String, Value)>;
 
 fn dispatch(call: &mut Call<'_>, name: &str, args: &Map<String, Value>) -> MethodResult<Responses> {
+    call.scope(name, args)?;
     let one = |r: MethodResult| r.map(|v| vec![(name.to_owned(), v)]);
     match name {
         "Core/echo" => Ok(vec![(name.to_owned(), Value::Object(args.clone()))]),
@@ -564,7 +700,7 @@ fn query_changes(call: &Call<'_>, args: &Map<String, Value>, kind: ChangeKind) -
         ));
     }
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "oldQueryState": since,
         "newQueryState": now,
         "removed": [],
@@ -961,6 +1097,8 @@ async fn api(
             user: &user,
             created,
             rt,
+            owner: user.id,
+            shared: None,
         };
         let mut done: Vec<(String, Value, String)> = Vec::new();
         for (name, args, id) in parsed {
@@ -975,7 +1113,8 @@ async fn api(
                 Err(e) => done.push(("error".into(), e.to_json(), id)),
             }
         }
-        (done, call.created, session_state(&user))
+        let owners = sharers(&ctx2.store, user.id).unwrap_or_default();
+        (done, call.created, session_state(&user, &owners))
     })
     .await;
     let Ok((done, created, state)) = result else {

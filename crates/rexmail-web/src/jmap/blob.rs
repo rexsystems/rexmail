@@ -1,6 +1,6 @@
 //! Uploads, downloads and the push channel (EventSource).
 
-use super::{JmapUser, email::read_blob, problem};
+use super::{JmapUser, email::read_blob_of, problem};
 use crate::WebContext;
 use axum::{
     body::Bytes,
@@ -116,19 +116,24 @@ pub(crate) async fn download(
     Path((account, blob, name)): Path<(String, String, String)>,
     Query(q): Query<DownloadQuery>,
 ) -> Response {
-    if account != user.account_id() {
+    // The signed-in account's own blobs, or messages in folders another
+    // account shares with it.
+    let Some(owner) = account
+        .strip_prefix('a')
+        .and_then(|n| n.parse::<i64>().ok())
+    else {
         return not_found();
-    }
+    };
     let id = user.id;
     let found = ctx
         .store
         .run(move |st| {
-            let upload_type = if blob.contains('_') {
+            let upload_type = if blob.contains('_') || owner != id {
                 None
             } else {
                 st.upload(id, &blob).ok().flatten().map(|u| u.ctype)
             };
-            read_blob(st, id, &blob).map(|r| (r, upload_type))
+            read_blob_of(st, id, owner, &blob).map(|r| (r, upload_type))
         })
         .await;
     match found {

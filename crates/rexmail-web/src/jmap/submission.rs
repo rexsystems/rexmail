@@ -73,7 +73,7 @@ pub(crate) fn identity_get(call: &mut Call<'_>, args: &Map<String, Value>) -> Me
         }
     }
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "state": identity_state(&all),
         "list": list,
         "notFound": not_found,
@@ -92,7 +92,7 @@ pub(crate) fn identity_changes(call: &mut Call<'_>, args: &Map<String, Value>) -
         ));
     }
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "oldState": since,
         "newState": now,
         "hasMoreChanges": false,
@@ -124,7 +124,7 @@ pub(crate) fn identity_set(call: &mut Call<'_>, args: &Map<String, Value>) -> Me
     for id in sa.destroy {
         res.not_destroyed.insert(id, forbidden());
     }
-    Ok(res.into_json(call.user.account_id(), state.clone(), state))
+    Ok(res.into_json(call.account_id(), state.clone(), state))
 }
 
 // ---------------------------------------------------------------- submissions
@@ -185,7 +185,7 @@ pub(crate) fn get(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
         }
     }
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "state": submission_state(call)?,
         "list": list,
         "notFound": not_found,
@@ -203,7 +203,7 @@ pub(crate) fn changes(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodR
         ));
     }
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "oldState": since,
         "newState": now_state,
         "hasMoreChanges": false,
@@ -222,7 +222,7 @@ pub(crate) fn query(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodRes
         .map(|m| held_id(m.id))
         .collect();
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "queryState": submission_state(call)?,
         "canCalculateChanges": false,
         "position": 0,
@@ -519,7 +519,7 @@ pub(crate) fn set(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
     let new_state = submission_state(call)?;
     let mut out: Responses = vec![(
         "EmailSubmission/set".into(),
-        res.into_json(call.user.account_id(), old, new_state),
+        res.into_json(call.account_id(), old, new_state),
     )];
     // onSuccessUpdateEmail / onSuccessDestroyEmail name submissions by id
     // or by "#creation id".
@@ -549,7 +549,7 @@ pub(crate) fn set(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
     }
     if !update.is_empty() || !destroy.is_empty() {
         let mut a = Map::new();
-        a.insert("accountId".into(), json!(call.user.account_id()));
+        a.insert("accountId".into(), json!(call.account_id()));
         if !update.is_empty() {
             a.insert("update".into(), Value::Object(update));
         }

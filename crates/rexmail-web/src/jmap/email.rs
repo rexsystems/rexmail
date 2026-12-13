@@ -122,6 +122,17 @@ pub(crate) type BlobData = (Vec<u8>, Option<(String, Option<String>)>);
 /// part of it, decoded (`<hash>_<part>`). Gives the bytes and, for a
 /// part, its type and name.
 pub(crate) fn read_blob(st: &Store, account: i64, blob_id: &str) -> MethodResult<Option<BlobData>> {
+    read_blob_of(st, account, account, blob_id)
+}
+
+/// Like `read_blob`, for a blob of `owner`'s: the signed-in `account`'s
+/// own, or a message in a folder `owner` shares with it.
+pub(crate) fn read_blob_of(
+    st: &Store,
+    account: i64,
+    owner: i64,
+    blob_id: &str,
+) -> MethodResult<Option<BlobData>> {
     let (hash, part) = match blob_id.split_once('_') {
         Some((h, p)) => (h, Some(p)),
         None => (blob_id, None),
@@ -129,7 +140,12 @@ pub(crate) fn read_blob(st: &Store, account: i64, blob_id: &str) -> MethodResult
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Ok(None);
     }
-    if !st.account_has_blob(account, hash)? {
+    let allowed = if owner == account {
+        st.account_has_blob(account, hash)?
+    } else {
+        st.shared_blob(account, owner, hash)?
+    };
+    if !allowed {
         return Ok(None);
     }
     let raw = match st.read_blob(hash) {
@@ -492,6 +508,7 @@ pub(crate) fn get(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
             // "All" is capped at the most a get may return.
             let all = call.st().account_messages(call.account(), None, false)?;
             all.iter()
+                .filter(|m| call.may(m.meta.mailbox_id, 'r'))
                 .take(MAX_OBJECTS_GET)
                 .map(|m| email_id(m.meta.id))
                 .collect()
@@ -502,7 +519,7 @@ pub(crate) fn get(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
     let mut not_found = Vec::new();
     for id in ids {
         let meta = match parse_id(&id, 'e') {
-            Some(n) => call.st().message_by_id(call.account(), n)?,
+            Some(n) => call.message(n)?,
             None => None,
         };
         let Some(meta) = meta else {
@@ -530,7 +547,7 @@ pub(crate) fn get(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
         )?);
     }
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "state": state,
         "list": list,
         "notFound": not_found,
@@ -584,7 +601,7 @@ pub(crate) fn parse(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodRes
         }
     }
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "parsed": parsed,
         "notParsable": not_parsable,
         "notFound": not_found,
@@ -719,7 +736,7 @@ pub(crate) fn query(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodRes
         Some(m) => {
             if !st
                 .mailbox_by_id(m)?
-                .is_some_and(|b| b.account_id == call.account())
+                .is_some_and(|b| b.account_id == call.account() && call.may(b.id, 'r'))
             {
                 // A folder that isn't there matches nothing.
                 return finish_query(call, args, Vec::new());
@@ -728,6 +745,9 @@ pub(crate) fn query(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodRes
         }
         None => {
             for b in st.mailboxes(call.account())? {
+                if !call.may(b.id, 'r') {
+                    continue;
+                }
                 fill_summaries(st, b.id).map_err(|e| MethodError::server(e.message))?;
             }
         }
@@ -736,6 +756,9 @@ pub(crate) fn query(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodRes
     let all = st.account_messages(call.account(), only, search)?;
     let mut kept = Vec::with_capacity(all.len());
     for m in all {
+        if !call.may(m.meta.mailbox_id, 'r') {
+            continue;
+        }
         let ok = match filter {
             Some(f) => matches(f, &m, &|c, m| condition(call, c, m))?,
             None => true,
@@ -813,7 +836,7 @@ fn finish_query(
     let ids: Vec<String> = kept.iter().map(|m| email_id(m.meta.id)).collect();
     let (position, ids_page) = page(&ids, args)?;
     let mut out = json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "queryState": call.state(ChangeKind::Email)?,
         "canCalculateChanges": false,
         "collapseThreads": false,
@@ -857,7 +880,7 @@ pub(crate) fn thread_get(call: &mut Call<'_>, args: &Map<String, Value>) -> Meth
     let mut not_found = Vec::new();
     for id in ids {
         let found = match parse_id(&id, 'T') {
-            Some(n) => call.st().message_by_id(call.account(), n)?,
+            Some(n) => call.message(n)?,
             None => None,
         };
         match found {
@@ -866,7 +889,7 @@ pub(crate) fn thread_get(call: &mut Call<'_>, args: &Map<String, Value>) -> Meth
         }
     }
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "state": state,
         "list": list,
         "notFound": not_found,
@@ -988,7 +1011,7 @@ pub(crate) fn snippets(call: &mut Call<'_>, args: &Map<String, Value>) -> Method
     let mut not_found = Vec::new();
     for id in ids {
         let meta = match parse_id(&id, 'e') {
-            Some(n) => call.st().message_by_id(call.account(), n)?,
+            Some(n) => call.message(n)?,
             None => None,
         };
         let Some(meta) = meta else {
@@ -1008,7 +1031,7 @@ pub(crate) fn snippets(call: &mut Call<'_>, args: &Map<String, Value>) -> Method
         }));
     }
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "list": list,
         "notFound": if not_found.is_empty() { Value::Null } else { json!(not_found) },
     }))

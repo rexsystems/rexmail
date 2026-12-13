@@ -41,7 +41,9 @@ pub(crate) struct Folder {
 /// All folders of the account, with names, parents and counts.
 pub(crate) fn folders(call: &Call<'_>) -> MethodResult<Vec<Folder>> {
     let st = call.st();
-    let list = st.mailboxes(call.account())?;
+    let mut list = st.mailboxes(call.account())?;
+    // Of another person's folders, only those they share show.
+    list.retain(|m| call.may(m.id, 'l'));
     let counts: HashMap<i64, (u64, u64)> = st
         .mailbox_counts(call.account())?
         .into_iter()
@@ -86,7 +88,27 @@ pub(crate) fn folders(call: &Call<'_>) -> MethodResult<Vec<Folder>> {
     Ok(out)
 }
 
-fn rights(role: Option<&str>) -> Value {
+fn rights(call: &Call<'_>, f: &Folder) -> Value {
+    if call.shared.is_some() {
+        let may = |c| call.may(f.mb.id, c);
+        return json!({
+            "mayReadItems": may('r'),
+            "mayAddItems": may('i'),
+            "mayRemoveItems": may('t') && may('e'),
+            "maySetSeen": may('s'),
+            "maySetKeywords": may('w'),
+            "mayCreateChild": false,
+            "mayRename": false,
+            "mayDelete": false,
+            "maySubmit": false,
+        });
+    }
+    own_rights(f.role)
+}
+
+/// Rights in the account's own folders: special ones can't be renamed or
+/// removed.
+fn own_rights(role: Option<&str>) -> Value {
     let fixed = role.is_some();
     json!({
         "mayReadItems": true,
@@ -101,7 +123,7 @@ fn rights(role: Option<&str>) -> Value {
     })
 }
 
-fn to_json(f: &Folder, props: &[String]) -> Value {
+fn to_json(call: &Call<'_>, f: &Folder, props: &[String]) -> Value {
     let mut o = Map::new();
     for p in props {
         let v = match p.as_str() {
@@ -112,7 +134,7 @@ fn to_json(f: &Folder, props: &[String]) -> Value {
             "sortOrder" => json!(f.sort),
             "totalEmails" | "totalThreads" => json!(f.total),
             "unreadEmails" | "unreadThreads" => json!(f.unread),
-            "myRights" => rights(f.role),
+            "myRights" => rights(call, f),
             "isSubscribed" => json!(f.mb.subscribed),
             _ => continue,
         };
@@ -130,18 +152,18 @@ pub(crate) fn get(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
     let mut list = Vec::new();
     let mut not_found = Vec::new();
     match ids {
-        None => list.extend(all.iter().map(|f| to_json(f, &props))),
+        None => list.extend(all.iter().map(|f| to_json(call, f, &props))),
         Some(ids) => {
             for id in ids {
                 match parse_id(&id, 'm').and_then(|n| all.iter().find(|f| f.mb.id == n)) {
-                    Some(f) => list.push(to_json(f, &props)),
+                    Some(f) => list.push(to_json(call, f, &props)),
                     None => not_found.push(id),
                 }
             }
         }
     }
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "state": state,
         "list": list,
         "notFound": not_found,
@@ -234,7 +256,7 @@ pub(crate) fn query(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodRes
     let ids: Vec<String> = kept.iter().map(|f| mailbox_id(f.mb.id)).collect();
     let (position, ids_page) = page(&ids, args)?;
     let mut out = json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "queryState": call.state(ChangeKind::Mailbox)?,
         "canCalculateChanges": false,
         "position": position,
@@ -386,7 +408,7 @@ fn create_one(call: &mut Call<'_>, o: &Map<String, Value>) -> Result<Value, Valu
         "unreadEmails": 0,
         "totalThreads": 0,
         "unreadThreads": 0,
-        "myRights": rights(None),
+        "myRights": own_rights(None),
         "isSubscribed": subscribed,
     }))
 }
@@ -497,6 +519,14 @@ pub(crate) fn set(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let mut r = SetResult::default();
+    // Another person's folders are theirs to create, change and remove.
+    if call.shared.is_some() {
+        let no = || set_error("forbidden", "only the owner can change these folders");
+        r.not_created = sa.create.iter().map(|(k, _)| (k.clone(), no())).collect();
+        r.not_updated = sa.update.iter().map(|(k, _)| (k.clone(), no())).collect();
+        r.not_destroyed = sa.destroy.iter().map(|k| (k.clone(), no())).collect();
+        return Ok(r.into_json(call.account_id(), old.clone(), old));
+    }
     for (cid, o) in &sa.create {
         match create_one(call, o) {
             Ok(v) => {
@@ -529,7 +559,7 @@ pub(crate) fn set(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
         }
     }
     let new = call.state(ChangeKind::Mailbox)?;
-    Ok(r.into_json(call.user.account_id(), old, new))
+    Ok(r.into_json(call.account_id(), old, new))
 }
 
 #[cfg(test)]

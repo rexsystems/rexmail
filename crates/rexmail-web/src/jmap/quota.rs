@@ -60,7 +60,7 @@ pub(crate) fn get(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodResul
         }
     };
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "state": state(&all),
         "list": list,
         "notFound": not_found,
@@ -79,7 +79,7 @@ pub(crate) fn changes(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodR
         ));
     }
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "oldState": now,
         "newState": now,
         "hasMoreChanges": false,
@@ -95,7 +95,7 @@ pub(crate) fn query(call: &mut Call<'_>, args: &Map<String, Value>) -> MethodRes
     let all = quotas(call)?;
     let ids: Vec<&Value> = all.iter().map(|q| &q["id"]).collect();
     Ok(json!({
-        "accountId": call.user.account_id(),
+        "accountId": call.account_id(),
         "queryState": state(&all),
         "canCalculateChanges": false,
         "position": 0,
