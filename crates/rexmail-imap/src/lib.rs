@@ -49,6 +49,9 @@ pub struct ImapContext {
 }
 
 const MAX_LINE: usize = 16 * 1024;
+/// Most connections one client may hold open: a phone, a laptop and a
+/// desktop each keep several, and an office may share one address.
+const MAX_PER_CLIENT: usize = 100;
 const MAX_LITERALS: usize = 64;
 const MAX_ERRORS: u32 = 20;
 /// Literals in commands other than APPEND stay small.
@@ -126,11 +129,15 @@ pub async fn serve(
     ctx: Arc<ImapContext>,
 ) -> io::Result<()> {
     let slots = Arc::new(Semaphore::new(ctx.max_connections.max(1)));
+    let per_client = rexmail_auth::ConnLimiter::new(MAX_PER_CLIENT);
     let name = if implicit_tls { "imaps" } else { "imap" };
     rexmail_metrics::announce_listener(name);
     loop {
         let (tcp, peer) = listener.accept().await?;
-        let Ok(permit) = slots.clone().try_acquire_owned() else {
+        let (Ok(permit), Some(slot)) = (
+            slots.clone().try_acquire_owned(),
+            per_client.acquire(peer.ip()),
+        ) else {
             rexmail_metrics::connection_refused(name);
             tokio::spawn(async move {
                 let mut tcp = tcp;
@@ -140,7 +147,7 @@ pub async fn serve(
         };
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            let _permit = permit;
+            let _permit = (permit, slot);
             let _open = rexmail_metrics::connection(name);
             if let Err(e) = handle(tcp, peer, implicit_tls, ctx).await {
                 debug!(%peer, "imap session ended: {e}");

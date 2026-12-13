@@ -583,3 +583,71 @@ mod sasl_tests {
         );
     }
 }
+
+/// Caps how many connections one client holds open at once, so a single
+/// machine can't take every slot of a listener. IPv6 clients count per
+/// /64, like failed logins.
+pub struct ConnLimiter {
+    max: usize,
+    open: std::sync::Arc<Mutex<HashMap<IpAddr, usize>>>,
+}
+
+/// One open connection; dropping it frees the slot.
+pub struct ConnSlot {
+    key: IpAddr,
+    open: std::sync::Arc<Mutex<HashMap<IpAddr, usize>>>,
+}
+
+impl ConnLimiter {
+    pub fn new(max_per_client: usize) -> Self {
+        Self {
+            max: max_per_client.max(1),
+            open: Default::default(),
+        }
+    }
+
+    /// A slot for `ip`, or `None` when it already holds the most allowed.
+    pub fn acquire(&self, ip: IpAddr) -> Option<ConnSlot> {
+        let key = RateLimiter::key(ip);
+        let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        let n = open.entry(key).or_insert(0);
+        if *n >= self.max {
+            return None;
+        }
+        *n += 1;
+        Some(ConnSlot {
+            key,
+            open: self.open.clone(),
+        })
+    }
+}
+
+impl Drop for ConnSlot {
+    fn drop(&mut self) {
+        let mut open = self.open.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(n) = open.get_mut(&self.key) {
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.key);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod conn_tests {
+    use super::*;
+
+    #[test]
+    fn one_client_gets_only_its_share() {
+        let l = ConnLimiter::new(2);
+        let a: IpAddr = "2001:db8::1".parse().unwrap();
+        let b: IpAddr = "2001:db8::2".parse().unwrap();
+        let s1 = l.acquire(a).unwrap();
+        let _s2 = l.acquire(b).unwrap();
+        assert!(l.acquire(a).is_none(), "same /64");
+        assert!(l.acquire("192.0.2.1".parse().unwrap()).is_some());
+        drop(s1);
+        assert!(l.acquire(a).is_some());
+    }
+}

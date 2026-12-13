@@ -16,6 +16,11 @@ use tower::ServiceExt as _;
 
 /// Open connections allowed at once.
 const MAX_CONNECTIONS: usize = 4096;
+/// Most connections one client may hold open: browsers open about six,
+/// calendar and mail apps a few more, and an office may share an address.
+const MAX_PER_CLIENT: usize = 128;
+/// Most open connections on port 80, which only sends people on.
+const MAX_REDIRECTS: usize = 1024;
 
 /// The TLS settings for the panel: the live certificate for browsers, the
 /// challenge answer for the certificate authority.
@@ -51,6 +56,7 @@ pub async fn serve_https(
     app: Router,
 ) -> std::io::Result<()> {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let per_client = rexmail_auth::ConnLimiter::new(MAX_PER_CLIENT);
     rexmail_metrics::announce_listener("https");
     loop {
         let (sock, peer) = match listener.accept().await {
@@ -61,14 +67,17 @@ pub async fn serve_https(
                 continue;
             }
         };
-        let Ok(permit) = slots.clone().try_acquire_owned() else {
+        let (Ok(permit), Some(slot)) = (
+            slots.clone().try_acquire_owned(),
+            per_client.acquire(peer.ip()),
+        ) else {
             rexmail_metrics::connection_refused("https");
             continue;
         };
         let tls = tls.clone();
         let app = app.clone();
         tokio::spawn(async move {
-            let _permit = permit;
+            let _permit = (permit, slot);
             let _open = rexmail_metrics::connection("https");
             let Ok(Ok(stream)) =
                 tokio::time::timeout(Duration::from_secs(10), tls.accept(sock)).await
@@ -96,13 +105,22 @@ pub async fn serve_https(
 /// the certificate is only for the server's own name.
 pub async fn http_redirect(listener: TcpListener, public_url: String) -> std::io::Result<()> {
     let public_url: Arc<str> = public_url.trim_end_matches('/').into();
+    let slots = Arc::new(Semaphore::new(MAX_REDIRECTS));
+    let per_client = rexmail_auth::ConnLimiter::new(16);
     loop {
-        let Ok((sock, _)) = listener.accept().await else {
+        let Ok((sock, peer)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
+            continue;
+        };
+        let (Ok(permit), Some(slot)) = (
+            slots.clone().try_acquire_owned(),
+            per_client.acquire(peer.ip()),
+        ) else {
             continue;
         };
         let public_url = public_url.clone();
         tokio::spawn(async move {
+            let _permit = (permit, slot);
             let service = hyper::service::service_fn(move |req: Request<Incoming>| {
                 let path = req
                     .uri()

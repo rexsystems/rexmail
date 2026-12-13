@@ -38,14 +38,20 @@ const MAX_LINE: usize = 8 * 1024;
 const MAX_COMMAND: usize = MAX_SCRIPT_BYTES + 16 * 1024;
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_ERRORS: u32 = 20;
+/// Most connections one client may hold open.
+const MAX_PER_CLIENT: usize = 20;
 
 /// Accepts connections on `listener` until it fails.
 pub async fn serve(listener: TcpListener, ctx: Arc<SieveContext>) -> io::Result<()> {
     let slots = Arc::new(Semaphore::new(ctx.max_connections.max(1)));
+    let per_client = rexmail_auth::ConnLimiter::new(MAX_PER_CLIENT);
     rexmail_metrics::announce_listener("managesieve");
     loop {
         let (tcp, peer) = listener.accept().await?;
-        let Ok(permit) = slots.clone().try_acquire_owned() else {
+        let (Ok(permit), Some(slot)) = (
+            slots.clone().try_acquire_owned(),
+            per_client.acquire(peer.ip()),
+        ) else {
             rexmail_metrics::connection_refused("managesieve");
             tokio::spawn(async move {
                 let mut tcp = tcp;
@@ -57,7 +63,7 @@ pub async fn serve(listener: TcpListener, ctx: Arc<SieveContext>) -> io::Result<
         };
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            let _permit = permit;
+            let _permit = (permit, slot);
             let _open = rexmail_metrics::connection("managesieve");
             if let Err(e) = handle(tcp, peer, ctx).await {
                 debug!(%peer, "managesieve session ended: {e}");

@@ -108,16 +108,23 @@ const MAX_COMMAND_LINE: usize = 4096;
 /// little lenient but still bounded.
 const MAX_DATA_LINE: usize = 64 * 1024;
 const MAX_ERRORS: u32 = 10;
+/// Most connections one client may hold open; big senders spread theirs
+/// over many addresses.
+const MAX_PER_CLIENT: usize = 50;
 
 static SESSION_IDS: AtomicU64 = AtomicU64::new(1);
 
 /// Accepts connections on `listener` until it fails.
 pub async fn serve(listener: TcpListener, mode: Mode, ctx: Arc<SmtpContext>) -> io::Result<()> {
     let slots = Arc::new(Semaphore::new(ctx.max_connections.max(1)));
+    let per_client = rexmail_auth::ConnLimiter::new(MAX_PER_CLIENT);
     rexmail_metrics::announce_listener(mode.name());
     loop {
         let (tcp, peer) = listener.accept().await?;
-        let Ok(permit) = slots.clone().try_acquire_owned() else {
+        let (Ok(permit), Some(slot)) = (
+            slots.clone().try_acquire_owned(),
+            per_client.acquire(peer.ip()),
+        ) else {
             rexmail_metrics::connection_refused(mode.name());
             // Too busy: say so and hang up instead of queueing without end.
             tokio::spawn(async move {
@@ -130,7 +137,7 @@ pub async fn serve(listener: TcpListener, mode: Mode, ctx: Arc<SmtpContext>) -> 
         };
         let ctx = ctx.clone();
         tokio::spawn(async move {
-            let _permit = permit;
+            let _permit = (permit, slot);
             let _open = rexmail_metrics::connection(mode.name());
             if let Err(e) = handle(tcp, peer, mode, ctx).await {
                 debug!(%peer, "smtp session ended: {e}");
