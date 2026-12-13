@@ -11,7 +11,7 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use rexmail_store::{ListEntry, ListKind, QuarantineItem, SpamSettings};
+use rexmail_store::{ListEntry, ListKind, NotifyEvery, QuarantineItem, SpamSettings};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -61,8 +61,29 @@ pub async fn get_spam(State(ctx): State<Arc<WebContext>>, user: User) -> ApiResu
     Ok(Json(json!({
         "settings": settings_json(&ctx.store.spam_settings(id)?),
         "defaults": settings_json(&SpamSettings::default()),
+        "notify": ctx.store.quarantine_notify(id)?.as_str(),
         "lists": lists,
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyBody {
+    every: String,
+}
+
+/// How often the person hears about mail held for them: off, daily or
+/// weekly.
+pub async fn set_notify(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(b): Json<NotifyBody>,
+) -> ApiResult<Json<Value>> {
+    let every = NotifyEvery::parse(&b.every)
+        .ok_or_else(|| ApiError::bad_request("every is off, daily or weekly"))?;
+    ctx.store.set_quarantine_notify(user.info.id, every)?;
+    user.audit(&ctx, "quarantine summaries changed", every.as_str());
+    Ok(Json(json!({ "notify": every.as_str() })))
 }
 
 #[derive(Deserialize)]

@@ -57,8 +57,8 @@ pub use sharing::{
     normalize_rights,
 };
 pub use spam::{
-    DEFAULT_JUNK_SCORE, DEFAULT_QUARANTINE_SCORE, Destination, ListEntry, ListKind, QuarantineItem,
-    SpamCheck, SpamSettings, normalize_pattern,
+    DEFAULT_JUNK_SCORE, DEFAULT_QUARANTINE_SCORE, Destination, ListEntry, ListKind, NotifyEvery,
+    QuarantineDigest, QuarantineItem, SpamCheck, SpamSettings, normalize_pattern,
 };
 pub use tls::{
     AccountTls, MAX_TLS_POLICIES, StoredSts, TlsPolicy, TlsPolicyEntry, valid_tls_domain,

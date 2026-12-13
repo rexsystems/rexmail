@@ -56,6 +56,66 @@ pub(crate) const MIGRATION: &str = r#"
     );
 "#;
 
+/// Who asked for a summary of their held mail, and up to where they had
+/// one.
+pub(crate) const NOTIFY_MIGRATION: &str = r#"
+    CREATE TABLE quarantine_notify (
+        account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        every TEXT NOT NULL,
+        last_sent INTEGER NOT NULL,
+        last_item INTEGER NOT NULL
+    );
+"#;
+
+/// How often someone hears about mail held for them. Off unless they ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NotifyEvery {
+    #[default]
+    Off,
+    Daily,
+    Weekly,
+}
+
+impl NotifyEvery {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "off" => Some(Self::Off),
+            "daily" => Some(Self::Daily),
+            "weekly" => Some(Self::Weekly),
+            _ => None,
+        }
+    }
+
+    fn seconds(self) -> i64 {
+        match self {
+            Self::Off => i64::MAX,
+            Self::Daily => 86_400,
+            Self::Weekly => 7 * 86_400,
+        }
+    }
+}
+
+/// Mail held for one account since its last summary.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuarantineDigest {
+    pub account_id: i64,
+    pub address: String,
+    /// The oldest first, at most the number asked for.
+    pub items: Vec<QuarantineItem>,
+    /// All the new ones, also those left out of `items`.
+    pub total: u32,
+    /// The newest one, where the next summary starts.
+    pub last_item: i64,
+}
+
 /// Scores at or above `junk_score` go to Junk; at or above
 /// `quarantine_score` they are held in the quarantine.
 pub const DEFAULT_JUNK_SCORE: f64 = 5.0;
@@ -448,6 +508,110 @@ impl Store {
         )?)
     }
 
+    pub fn quarantine_notify(&self, account_id: i64) -> Result<NotifyEvery> {
+        let every: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT every FROM quarantine_notify WHERE account_id = ?1",
+                [account_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(every
+            .as_deref()
+            .and_then(NotifyEvery::parse)
+            .unwrap_or_default())
+    }
+
+    /// Turning summaries on starts from now: mail already held isn't
+    /// announced again.
+    pub fn set_quarantine_notify(&self, account_id: i64, every: NotifyEvery) -> Result<()> {
+        let conn = self.conn();
+        if every == NotifyEvery::Off {
+            conn.execute(
+                "DELETE FROM quarantine_notify WHERE account_id = ?1",
+                [account_id],
+            )?;
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT INTO quarantine_notify(account_id, every, last_sent, last_item)
+             VALUES (?1, ?2, ?3,
+                     (SELECT COALESCE(MAX(id), 0) FROM quarantine WHERE account_id = ?1))
+             ON CONFLICT(account_id) DO UPDATE SET every = excluded.every",
+            params![account_id, every.as_str(), now()],
+        )?;
+        Ok(())
+    }
+
+    /// Summaries due at `t` for accounts that are on and have new held
+    /// mail, with up to `max_items` messages each. Accounts with nothing
+    /// new start their next period from `t`.
+    pub fn quarantine_digests_due(&self, t: i64, max_items: u32) -> Result<Vec<QuarantineDigest>> {
+        let due: Vec<(i64, String, String, i64)> = {
+            let conn = self.conn();
+            let mut st = conn.prepare(
+                "SELECT n.account_id, a.address, n.every, n.last_item
+                 FROM quarantine_notify n JOIN accounts a ON a.id = n.account_id
+                 WHERE a.disabled = 0",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            rows.collect::<std::result::Result<_, _>>()?
+        };
+        let mut out = Vec::new();
+        for (account_id, address, every, last_item) in due {
+            let Some(every) = NotifyEvery::parse(&every) else {
+                continue;
+            };
+            let last_sent: i64 = self.conn().query_row(
+                "SELECT last_sent FROM quarantine_notify WHERE account_id = ?1",
+                [account_id],
+                |r| r.get(0),
+            )?;
+            if last_sent.saturating_add(every.seconds()) > t {
+                continue;
+            }
+            let (total, newest): (u32, Option<i64>) = self.conn().query_row(
+                "SELECT COUNT(*), MAX(id) FROM quarantine WHERE account_id = ?1 AND id > ?2",
+                params![account_id, last_item],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let Some(newest) = newest else {
+                self.quarantine_digest_sent(account_id, t, last_item)?;
+                continue;
+            };
+            let items = {
+                let conn = self.conn();
+                let mut st = conn.prepare_cached(
+                    "SELECT q.id, q.account_id, a.address, q.blob, q.size, q.mail_from,
+                            q.header_from, q.subject, q.score, q.reason, q.created_at
+                     FROM quarantine q JOIN accounts a ON a.id = q.account_id
+                     WHERE q.account_id = ?1 AND q.id > ?2 ORDER BY q.id LIMIT ?3",
+                )?;
+                let rows =
+                    st.query_map(params![account_id, last_item, max_items], quarantine_row)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            };
+            out.push(QuarantineDigest {
+                account_id,
+                address,
+                items,
+                total,
+                last_item: newest,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Records that a summary up to `last_item` went out at `t`.
+    pub fn quarantine_digest_sent(&self, account_id: i64, t: i64, last_item: i64) -> Result<()> {
+        self.conn().execute(
+            "UPDATE quarantine_notify SET last_sent = ?2, last_item = ?3 WHERE account_id = ?1",
+            params![account_id, t, last_item],
+        )?;
+        Ok(())
+    }
+
     /// How many messages the Bayes counts were learned from: (spam, ham).
     pub fn bayes_totals(&self) -> Result<(u64, u64)> {
         let get = |k: &str| -> Result<u64> {
@@ -743,6 +907,61 @@ mod tests {
         st.quarantine_add(ana, &blob, 17, &check(20.0, "s@example.org"), "spam")
             .unwrap();
         assert_eq!(st.quarantine_expire(-10).unwrap(), 1);
+    }
+
+    #[test]
+    fn quarantine_summaries_cover_new_mail_once_per_period() {
+        let (_d, st, ana) = store();
+        let blob = st.put_blob(b"Subject: x\r\n\r\nhi\r\n").unwrap();
+        let held = |from: &str| {
+            st.quarantine_add(ana, &blob, 17, &check(20.0, from), "spam")
+                .unwrap()
+        };
+        // Off by default, and mail held before turning on isn't announced.
+        assert_eq!(st.quarantine_notify(ana).unwrap(), NotifyEvery::Off);
+        held("old@example.org");
+        st.set_quarantine_notify(ana, NotifyEvery::Daily).unwrap();
+        assert_eq!(st.quarantine_notify(ana).unwrap(), NotifyEvery::Daily);
+        let t = now();
+        assert!(
+            st.quarantine_digests_due(t + 90_000, 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Nothing new restarted the day; new mail comes a day after that.
+        let a = held("a@example.org");
+        let b = held("b@example.org");
+        let c = held("c@example.org");
+        assert!(
+            st.quarantine_digests_due(t + 100_000, 10)
+                .unwrap()
+                .is_empty()
+        );
+        let d = st.quarantine_digests_due(t + 90_000 + 86_400, 2).unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].address, "ana@example.com");
+        assert_eq!(d[0].total, 3);
+        assert_eq!(
+            d[0].items.iter().map(|i| i.id).collect::<Vec<_>>(),
+            vec![a, b]
+        );
+        assert_eq!(d[0].last_item, c);
+        st.quarantine_digest_sent(ana, t + 90_000 + 86_400, c)
+            .unwrap();
+        assert!(
+            st.quarantine_digests_due(t + 400_000, 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        st.set_quarantine_notify(ana, NotifyEvery::Off).unwrap();
+        held("d@example.org");
+        assert!(
+            st.quarantine_digests_due(t + 9_000_000, 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

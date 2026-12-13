@@ -5,6 +5,7 @@ pub mod antivirus;
 pub mod auth;
 pub mod bayes;
 pub mod content;
+pub mod notify;
 pub mod spam;
 pub mod testdns;
 
@@ -262,12 +263,14 @@ impl Filter {
     }
 }
 
-/// Learns from Junk and read mail every hour and drops quarantined mail
-/// after `quarantine_days`. Runs until the process ends.
-pub async fn housekeeping(store: Store, quarantine_days: i64) {
+/// Learns from Junk and read mail every hour, sends the summaries of held
+/// mail people asked for and drops quarantined mail after
+/// `quarantine_days`. Runs until the process ends.
+pub async fn housekeeping(store: Store, quarantine_days: i64, notices: notify::Notices) {
     let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
     loop {
         tick.tick().await;
+        let notices = notices.clone();
         let res = store
             .run(move |st| {
                 let mut learned = 0;
@@ -279,13 +282,14 @@ pub async fn housekeeping(store: Store, quarantine_days: i64) {
                         break;
                     }
                 }
+                let summaries = notify::send_due(st, &notices, rexmail_store::now())?;
                 let expired = st.quarantine_expire(quarantine_days * 86_400)?;
-                Ok::<_, rexmail_store::StoreError>((learned, expired))
+                Ok::<_, rexmail_store::StoreError>((learned, summaries, expired))
             })
             .await;
         match res {
-            Ok((learned, expired)) if learned + expired > 0 => {
-                tracing::info!(learned, expired, "spam filter housekeeping");
+            Ok((learned, summaries, expired)) if learned + summaries + expired > 0 => {
+                tracing::info!(learned, summaries, expired, "spam filter housekeeping");
             }
             Ok(_) => {}
             Err(e) => tracing::warn!("spam filter housekeeping failed: {e}"),

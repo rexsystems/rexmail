@@ -273,6 +273,7 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             get(limits::get_account).put(limits::set_account),
         )
         .route("/me/spam", get(spam::get_spam).put(spam::set_spam))
+        .route("/me/spam/notify", put(spam::set_notify))
         .route("/me/spam/lists", post(spam::add_list))
         .route("/me/spam/lists/{id}", delete(spam::delete_list))
         .route("/me/quarantine", get(spam::my_quarantine))

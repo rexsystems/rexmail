@@ -596,6 +596,10 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         tokio::spawn(rexmail_filter::housekeeping(
             store.clone(),
             config.filter.quarantine_days,
+            rexmail_filter::notify::Notices {
+                hostname: config.server.hostname.clone(),
+                url: public_url.clone(),
+            },
         ));
     }
     info!(

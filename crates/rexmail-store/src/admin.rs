@@ -75,6 +75,8 @@ const MIGRATIONS: &[&str] = &[
     crate::sharing::MIGRATION,
     // 16: delivery and sign-in logs.
     crate::logs::MIGRATION,
+    // 17: summaries of held mail.
+    crate::spam::NOTIFY_MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

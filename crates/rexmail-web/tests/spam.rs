@@ -166,6 +166,29 @@ async fn people_manage_their_spam_and_quarantine() {
     let (_, v) = call(&bob, &p, "GET", "/api/me/spam", Value::Null).await;
     assert_eq!(v["settings"]["junk_score"], 4.0);
     assert_eq!(v["lists"].as_array().unwrap().len(), 1);
+    assert_eq!(v["notify"], "off");
+
+    // Summaries of held mail are off until asked for.
+    let (s, _) = call(
+        &bob,
+        &p,
+        "PUT",
+        "/api/me/spam/notify",
+        json!({ "every": "hourly" }),
+    )
+    .await;
+    assert_eq!(s, 400);
+    let (s, v) = call(
+        &bob,
+        &p,
+        "PUT",
+        "/api/me/spam/notify",
+        json!({ "every": "weekly" }),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    let (_, v) = call(&bob, &p, "GET", "/api/me/spam", Value::Null).await;
+    assert_eq!(v["notify"], "weekly");
 
     let held = hold(&p, "You won");
     let (_, v) = call(&bob, &p, "GET", "/api/me/quarantine", Value::Null).await;
