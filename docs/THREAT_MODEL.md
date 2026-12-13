@@ -16,7 +16,7 @@ reach. Status: ✅ done, 🚧 planned.
 | Reading other users' mail over IMAP | Every mailbox lookup is scoped to the logged-in account's id ✅ |
 | Memory corruption | Rust with `unsafe_code = "forbid"` ✅; fuzzing of parsers 🚧 |
 | Path traversal through stored ids | Blob ids are validated hex digests ✅ |
-| Password guessing on the web panel | Same per-IP failure counting as SMTP/IMAP ✅; second factor (authenticator app or passkey) asked after the password, at most 5 wrong codes per sign-in, each code usable once ✅ |
+| Password guessing on the web panel | Same per-IP failure counting as SMTP/IMAP ✅, behind a proxy by the visitor's own address, believed only from `[web] trusted_proxies` ✅; second factor (authenticator app or passkey) asked after the password, at most 5 wrong codes per sign-in, each code usable once ✅ |
 | Stolen panel session | Random 256-bit token in a `__Host-` cookie (Secure, HttpOnly, SameSite=Strict), stored only as a SHA-256 hash, 24 h lifetime and 4 h idle limit, all sessions ended on password change or reset ✅ |
 | Cross-site requests to the panel API | Writes need a custom `X-Rexmail` header and a matching `Origin`; strict CSP with no inline scripts, `frame-ancestors 'none'`, HSTS ✅ |
 | An admin locking everyone out | The last admin can't be removed, and admins can't change their own role, turn themselves off or delete themselves ✅ |

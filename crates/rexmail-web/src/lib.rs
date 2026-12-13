@@ -42,7 +42,7 @@ mod tls;
 mod totp;
 
 pub use monitor::{Monitor, serve_monitoring};
-pub use server::{http_redirect, https_config, serve_https};
+pub use server::{http_redirect, https_config, serve_https, serve_https_behind};
 
 use axum::{
     Router,

@@ -3,13 +3,14 @@
 //! browsers on to HTTPS.
 
 use crate::session::ClientIp;
-use axum::{Router, body::Body, extract::Request};
+use axum::{Router, body::Body, extract::Request, http::HeaderMap};
 use hyper::body::Incoming;
 use hyper_util::{
     rt::{TokioExecutor, TokioIo, TokioTimer},
     server::conn::auto,
 };
-use std::{sync::Arc, time::Duration};
+use rexmail_config::WebConfig;
+use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
@@ -49,12 +50,57 @@ fn builder() -> auto::Builder<TokioExecutor> {
     b
 }
 
+/// The address a request really comes from. A trusted proxy's connection
+/// carries other people's requests, with their address in a header; anyone
+/// else's header is ignored, since they could write anything in it.
+fn client_ip(peer: IpAddr, headers: &HeaderMap, web: &WebConfig, header: &str) -> IpAddr {
+    let peer = peer.to_canonical();
+    if !trusted(peer, web) {
+        return peer;
+    }
+    // Proxies add to the end, so whatever the visitor sent comes first: the
+    // last address that isn't a trusted proxy's is the visitor's.
+    let mut found = peer;
+    for value in headers.get_all(header).iter().rev() {
+        let Ok(value) = value.to_str() else {
+            return found;
+        };
+        for part in value.rsplit(',') {
+            let Ok(ip) = part.trim().parse::<IpAddr>() else {
+                return found;
+            };
+            found = ip.to_canonical();
+            if !trusted(found, web) {
+                return found;
+            }
+        }
+    }
+    found
+}
+
+fn trusted(ip: IpAddr, web: &WebConfig) -> bool {
+    web.trusted_proxies.iter().any(|net| net.contains(&ip))
+}
+
 /// Serves the panel until the listener fails.
 pub async fn serve_https(
     listener: TcpListener,
     tls: TlsAcceptor,
     app: Router,
 ) -> std::io::Result<()> {
+    serve_https_behind(listener, tls, app, WebConfig::default()).await
+}
+
+/// Like [`serve_https`], taking visitors' addresses from the trusted
+/// proxies in `web`.
+pub async fn serve_https_behind(
+    listener: TcpListener,
+    tls: TlsAcceptor,
+    app: Router,
+    web: WebConfig,
+) -> std::io::Result<()> {
+    let header: Arc<str> = web.client_ip_header().into();
+    let web = Arc::new(web);
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let per_client = rexmail_auth::ConnLimiter::new(MAX_PER_CLIENT);
     rexmail_metrics::announce_listener("https");
@@ -67,13 +113,18 @@ pub async fn serve_https(
                 continue;
             }
         };
-        let (Ok(permit), Some(slot)) = (
-            slots.clone().try_acquire_owned(),
-            per_client.acquire(peer.ip()),
-        ) else {
+        // A proxy's connections are many visitors': only the total counts.
+        let slot = if trusted(peer.ip().to_canonical(), &web) {
+            Some(None)
+        } else {
+            per_client.acquire(peer.ip()).map(Some)
+        };
+        let (Ok(permit), Some(slot)) = (slots.clone().try_acquire_owned(), slot) else {
             rexmail_metrics::connection_refused("https");
             continue;
         };
+        let web = web.clone();
+        let header = header.clone();
         let tls = tls.clone();
         let app = app.clone();
         tokio::spawn(async move {
@@ -88,9 +139,9 @@ pub async fn serve_https(
             if stream.get_ref().1.alpn_protocol() == Some(rexmail_acme::ACME_TLS_ALPN) {
                 return;
             }
-            let ip = ClientIp(peer.ip());
             let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
-                req.extensions_mut().insert(ip);
+                let ip = client_ip(peer.ip(), req.headers(), &web, &header);
+                req.extensions_mut().insert(ClientIp(ip));
                 app.clone().oneshot(req.map(Body::new))
             });
             let _ = builder()
@@ -143,5 +194,38 @@ pub async fn http_redirect(listener: TcpListener, public_url: String) -> std::io
                 .header_read_timeout(Duration::from_secs(10));
             let _ = b.serve_connection(TokioIo::new(sock), service).await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(peer: &str, values: &[&str]) -> String {
+        let web = WebConfig {
+            trusted_proxies: vec!["10.0.0.0/24".parse().unwrap()],
+            ..WebConfig::default()
+        };
+        let mut headers = HeaderMap::new();
+        for v in values {
+            headers.append("x-forwarded-for", v.parse().unwrap());
+        }
+        client_ip(peer.parse().unwrap(), &headers, &web, "x-forwarded-for").to_string()
+    }
+
+    #[test]
+    fn only_trusted_proxies_name_the_visitor() {
+        assert_eq!(seen("10.0.0.1", &["192.0.2.7"]), "192.0.2.7");
+        assert_eq!(seen("::ffff:10.0.0.1", &["2001:db8::7"]), "2001:db8::7");
+        // Not from the proxy: the header is made up.
+        assert_eq!(seen("198.51.100.1", &["192.0.2.7"]), "198.51.100.1");
+        // What the visitor wrote comes before what the proxy added.
+        assert_eq!(seen("10.0.0.1", &["1.1.1.1, 192.0.2.7"]), "192.0.2.7");
+        assert_eq!(seen("10.0.0.1", &["1.1.1.1", "192.0.2.7"]), "192.0.2.7");
+        // Through two of our proxies.
+        assert_eq!(seen("10.0.0.1", &["192.0.2.7, 10.0.0.2"]), "192.0.2.7");
+        // Nothing usable: the proxy itself.
+        assert_eq!(seen("10.0.0.1", &[]), "10.0.0.1");
+        assert_eq!(seen("10.0.0.1", &["192.0.2.7, junk"]), "10.0.0.1");
     }
 }

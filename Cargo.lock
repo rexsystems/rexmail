@@ -3072,6 +3072,7 @@ dependencies = [
 name = "rexmail-config"
 version = "0.1.0"
 dependencies = [
+ "ipnet",
  "serde",
  "thiserror 2.0.21",
  "toml",

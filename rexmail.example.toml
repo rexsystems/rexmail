@@ -18,6 +18,16 @@ http = "0.0.0.0:80"          # only sends browsers on to https
 # without a login: keep it where only your monitoring can reach it.
 # metrics = "127.0.0.1:9464"
 
+[web]
+# The address people open the panel at, when it isn't the host name above.
+# public_url = "https://webmail.example.com"
+# When the panel is behind a proxy or tunnel: the proxy's address as rexmail
+# sees it, and the header it puts the visitor's address in. Without these,
+# all visitors share one login limit. List only proxies that always set the
+# header themselves; for Cloudflare it is "cf-connecting-ip".
+# trusted_proxies = ["127.0.0.1"]
+# client_ip_header = "x-forwarded-for"
+
 [tls]
 # Certificates from Let's Encrypt, renewed by themselves. Turn this on with
 # `rexmail setup`, which shows you Let's Encrypt's terms to agree to first.

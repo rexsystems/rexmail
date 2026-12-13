@@ -3,8 +3,12 @@
 //! The whole server is configured from one short TOML file. Every field has a
 //! safe default so a minimal file only needs the server hostname.
 
+use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, path::PathBuf};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -328,9 +332,45 @@ pub struct WebConfig {
     /// `https://` and the server host name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_url: Option<String>,
+    /// Proxies in front of the panel, such as a tunnel: addresses or
+    /// networks. Only for connections from these, the visitor's address is
+    /// taken from `client_ip_header`, so that login limits count per
+    /// visitor. Empty: the header is never believed.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "proxy_nets"
+    )]
+    pub trusted_proxies: Vec<IpNet>,
+    /// The header those proxies put the visitor's address in. Defaults to
+    /// `x-forwarded-for`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_ip_header: Option<String>,
+}
+
+/// Reads networks (`10.0.0.0/24`) and single addresses (`10.0.0.1`).
+fn proxy_nets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<IpNet>, D::Error> {
+    Vec::<String>::deserialize(d)?
+        .iter()
+        .map(|s| {
+            s.parse::<IpNet>()
+                .or_else(|_| s.parse::<IpAddr>().map(IpNet::from))
+                .map_err(|_| {
+                    serde::de::Error::custom(format!("{s:?} is not an IP address or network"))
+                })
+        })
+        .collect()
 }
 
 impl WebConfig {
+    /// The name of the header with the visitor's address, in lower case.
+    pub fn client_ip_header(&self) -> String {
+        self.client_ip_header
+            .as_deref()
+            .unwrap_or("x-forwarded-for")
+            .to_ascii_lowercase()
+    }
+
     /// The panel's address without a trailing slash.
     pub fn url(&self, hostname: &str) -> String {
         match &self.public_url {
@@ -461,6 +501,18 @@ impl Config {
                         .into(),
                 ));
             }
+        }
+        if self.web.trusted_proxies.iter().any(|n| n.prefix_len() == 0) {
+            return Err(ConfigError::Invalid(
+                "web.trusted_proxies can't be every address: anyone could fake theirs".into(),
+            ));
+        }
+        if let Some(h) = &self.web.client_ip_header
+            && (h.is_empty() || !h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        {
+            return Err(ConfigError::Invalid(
+                "web.client_ip_header must be a header name like x-forwarded-for".into(),
+            ));
         }
         if self.limits.max_message_size < 1024 {
             return Err(ConfigError::Invalid(
@@ -631,6 +683,39 @@ mod tests {
         for bad in ["http://x.org", "https://x.org/panel", "https://"] {
             let text = format!("{base}[web]\npublic_url = \"{bad}\"\n");
             assert!(Config::from_toml(&text).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn trusted_proxies() {
+        let base = "[server]\nhostname = \"mail.x.org\"\n[web]\n";
+        let cfg = Config::from_toml(base).unwrap();
+        assert!(cfg.web.trusted_proxies.is_empty());
+        assert_eq!(cfg.web.client_ip_header(), "x-forwarded-for");
+        let cfg = Config::from_toml(&format!(
+            "{base}trusted_proxies = [\"10.0.0.1\", \"fd00::/8\"]\nclient_ip_header = \"CF-Connecting-IP\"\n"
+        ))
+        .unwrap();
+        assert_eq!(cfg.web.trusted_proxies[0].to_string(), "10.0.0.1/32");
+        assert_eq!(cfg.web.client_ip_header(), "cf-connecting-ip");
+        assert_eq!(
+            Config::from_toml(&cfg.to_toml())
+                .unwrap()
+                .web
+                .trusted_proxies,
+            cfg.web.trusted_proxies
+        );
+        for bad in [
+            "trusted_proxies = [\"0.0.0.0/0\"]",
+            "trusted_proxies = [\"::/0\"]",
+            "trusted_proxies = [\"localhost\"]",
+            "client_ip_header = \"a b\"",
+            "client_ip_header = \"\"",
+        ] {
+            assert!(
+                Config::from_toml(&format!("{base}{bad}\n")).is_err(),
+                "{bad}"
+            );
         }
     }
 }

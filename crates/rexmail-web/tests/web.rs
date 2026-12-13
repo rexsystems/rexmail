@@ -12,6 +12,10 @@ struct Panel {
 }
 
 async fn start() -> Panel {
+    start_behind(rexmail_config::WebConfig::default()).await
+}
+
+async fn start_behind(web: rexmail_config::WebConfig) -> Panel {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     store.add_domain("x.org").unwrap();
@@ -41,7 +45,7 @@ async fn start() -> Panel {
         challenges: None,
     })
     .unwrap();
-    tokio::spawn(rexmail_web::serve_https(listener, tls, app));
+    tokio::spawn(rexmail_web::serve_https_behind(listener, tls, app, web));
     Panel { url, _dir: dir }
 }
 
@@ -1142,4 +1146,38 @@ async fn folders_are_shared_only_as_their_owner_allows() {
     )
     .await;
     assert_eq!(s, 400);
+}
+
+#[tokio::test]
+async fn login_limits_count_per_visitor_behind_a_proxy() {
+    let attempt = async |p: &Panel, visitor: &str, password: &str| {
+        client()
+            .post(format!("{}/api/auth/login", p.url))
+            .header("x-rexmail", "1")
+            .header("cf-connecting-ip", visitor)
+            .json(&json!({ "address": "admin@x.org", "password": password }))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    let behind = |proxies: &str| rexmail_config::WebConfig {
+        trusted_proxies: vec![proxies.parse().unwrap()],
+        client_ip_header: Some("CF-Connecting-IP".into()),
+        ..Default::default()
+    };
+    let p = start_behind(behind("127.0.0.0/8")).await;
+    for _ in 0..20 {
+        assert_eq!(attempt(&p, "192.0.2.1", "wrong").await, 401);
+    }
+    assert_eq!(attempt(&p, "192.0.2.1", "admin password 1").await, 429);
+    assert_eq!(attempt(&p, "192.0.2.2", "admin password 1").await, 200);
+
+    // From anywhere else, changing the header doesn't get around the limit.
+    let p = start_behind(behind("10.0.0.1/32")).await;
+    for i in 0..20 {
+        assert_eq!(attempt(&p, &format!("192.0.2.{i}"), "wrong").await, 401);
+    }
+    assert_eq!(attempt(&p, "192.0.2.99", "admin password 1").await, 429);
 }

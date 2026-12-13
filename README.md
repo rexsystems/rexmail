@@ -110,6 +110,23 @@ With `--network host` the container uses the machine's own ports, so a user
 other than root may only open the ones below 1024 after
 `sysctl net.ipv4.ip_unprivileged_port_start=25` on the machine.
 
+## Behind a proxy or tunnel
+
+When the panel is behind a reverse proxy or something like Cloudflare Tunnel,
+tell rexmail where it is, so that sign-in limits and logs see each visitor's
+own address instead of the proxy's:
+
+```toml
+[web]
+public_url = "https://webmail.example.com"
+trusted_proxies = ["127.0.0.1"]         # the proxy, as rexmail sees it
+client_ip_header = "cf-connecting-ip"   # default: x-forwarded-for
+```
+
+The header is believed only on connections from those addresses. List only
+proxies that set it themselves. The mail ports can't go through an HTTP
+proxy.
+
 ## Monitoring
 
 `https://mail.example.com/healthz` answers 200 while the database answers and

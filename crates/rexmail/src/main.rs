@@ -548,10 +548,11 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
             live: live.clone(),
             challenges: challenges.clone(),
         })?;
+        let behind = config.web.clone();
         tasks.spawn(async move {
             (
                 "https",
-                rexmail_web::serve_https(listener, acceptor, app).await,
+                rexmail_web::serve_https_behind(listener, acceptor, app, behind).await,
             )
         });
     }
