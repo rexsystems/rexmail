@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
-FROM node:22-alpine AS web
+# Base images are pinned by digest so a build gives the same result each
+# time; refresh the digests on purpose when updating them.
+FROM node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498 AS web
 WORKDIR /web
 COPY web/admin/package.json web/admin/package-lock.json ./
 RUN npm ci
@@ -7,7 +9,7 @@ COPY web/admin/ ./
 RUN npm run build
 
 # Alpine's target is musl, so the binary is static and needs nothing else.
-FROM rust:1-alpine AS build
+FROM rust:1-alpine@sha256:5c7584b1eeb97b488e5124358520a0d1b00925a0a54c53b00d1175b1947430ef AS build
 RUN apk add --no-cache build-base cmake linux-headers perl
 WORKDIR /src
 COPY . .
@@ -21,7 +23,7 @@ RUN install -d -m 700 /volumes/data && install -d -m 755 /volumes/certs
 
 # Root certificates, time zones, a nonroot user (65532) and nothing else:
 # no shell, no package manager, no C library.
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 LABEL org.opencontainers.image.title="rexmail" \
       org.opencontainers.image.description="A fast, secure, self-hosted mail server" \
       org.opencontainers.image.source="https://github.com/rexsystems/rexmail" \
