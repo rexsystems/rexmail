@@ -9,20 +9,23 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23.1"
-hickory-resolver = "0.26"
+hickory-resolver = { version = "0.26", features = ["dnssec-aws-lc-rs"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 rexmail-store = { version = "0.1.0", path = "../rexmail-store" }
 rustls = "0.23.49"
+sha2 = "0.11.3"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full"] }
 tokio-rustls = "0.26.6"
 tracing = "0.1.44"
 webpki-root-certs = "1.0.12"
+x509-parser = "0.18.1"
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+rcgen = "0.14.12"
 rexmail-auth = { path = "../rexmail-auth" }
 rexmail-delivery = { path = "../rexmail-delivery" }
 rexmail-mailauth = { path = "../rexmail-mailauth" }

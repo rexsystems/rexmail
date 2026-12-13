@@ -26,6 +26,9 @@ http = "0.0.0.0:80"          # only sends browsers on to https
 # one (testing only).
 # cert = "/etc/rexmail/fullchain.pem"
 # key = "/etc/rexmail/privkey.pem"
+# Check other servers' certificates against their DANE (TLSA) records
+# when sending. Needs DNS servers that pass DNSSEC records along.
+# dane = true
 
 [limits]
 max_message_size = 52428800  # 50 MiB

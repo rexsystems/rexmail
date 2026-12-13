@@ -113,6 +113,12 @@ pub struct TlsConfig {
     /// Where to answer the TLS-ALPN-01 challenge (port 443 by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acme_challenge: Option<SocketAddr>,
+    /// When sending to other servers, honor their DNSSEC-signed TLSA
+    /// records (DANE, RFC 7672): mail then goes only over TLS with a
+    /// certificate those records name. Off unless turned on; the server
+    /// checks DNSSEC signatures itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dane: bool,
 }
 
 /// Checks on mail from other servers.
@@ -512,6 +518,13 @@ mod tests {
         let base = "[server]\nhostname = \"mail.example.com\"\n";
         let cfg = Config::from_toml(base).unwrap();
         assert!(!cfg.filter.greylist.enabled);
+        assert!(!cfg.tls.dane, "DANE is off unless asked");
+        assert!(
+            Config::from_toml(&format!("{base}[tls]\ndane = true\n"))
+                .unwrap()
+                .tls
+                .dane
+        );
         let on = Config::from_toml(&format!("{base}[filter.greylist]\nenabled = true\n")).unwrap();
         assert!(on.filter.greylist.enabled);
         assert_eq!(on.filter.greylist.delay_minutes, 5);

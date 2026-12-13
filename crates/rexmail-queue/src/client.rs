@@ -137,10 +137,10 @@ async fn deliver_inner(
             }
             let name = ServerName::try_from(target.host.clone())
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-            let tls = if plan.need == TlsNeed::Verified {
-                ctx.relay_tls.clone().unwrap_or_else(verified_connector)
-            } else {
-                connector()
+            let tls = match plan.need {
+                TlsNeed::Dane => crate::dane::connector(plan.dane.clone().unwrap_or_default()),
+                TlsNeed::Verified => ctx.relay_tls.clone().unwrap_or_else(verified_connector),
+                _ => connector(),
             };
             let tls = match timeout(t, tls.connect(name, io.into_inner())).await {
                 Ok(Ok(s)) => s,
@@ -380,8 +380,8 @@ fn dot_stuff(data: &[u8]) -> Vec<u8> {
 
 /// Opportunistic TLS, as most mail servers use today: traffic is encrypted
 /// against passive listeners even when the certificate cannot be checked.
-/// MTA-STS and DANE (planned) will require valid certificates where the
-/// receiving domain asks for it.
+/// MTA-STS and DANE require checked certificates where the receiving
+/// domain asks for it.
 fn connector() -> tokio_rustls::TlsConnector {
     static CONNECTOR: std::sync::OnceLock<tokio_rustls::TlsConnector> = std::sync::OnceLock::new();
     CONNECTOR

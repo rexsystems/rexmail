@@ -3193,6 +3193,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "hickory-resolver",
+ "rcgen",
  "reqwest",
  "rexmail-auth",
  "rexmail-delivery",
@@ -3201,12 +3202,14 @@ dependencies = [
  "rexmail-store",
  "rexmail-tls",
  "rustls",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
  "tracing",
  "webpki-root-certs",
+ "x509-parser",
 ]
 
 [[package]]

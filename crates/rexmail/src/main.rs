@@ -588,6 +588,13 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         concurrency: 32,
         wake: queue_wake,
         relay_tls: None,
+        dane: if config.tls.dane {
+            Some(Arc::new(
+                rexmail_queue::dane::Dane::system().context("cannot set up DNSSEC resolver")?,
+            ))
+        } else {
+            None
+        },
     });
     tokio::spawn(rexmail_queue::run(queue));
     tokio::spawn(maintenance(store.clone(), config.logs.clone()));

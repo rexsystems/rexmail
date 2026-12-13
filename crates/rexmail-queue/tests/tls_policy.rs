@@ -68,6 +68,7 @@ fn ctx(store: Store, addr: SocketAddr, trust: Option<tokio_rustls::TlsConnector>
         concurrency: 1,
         wake: Default::default(),
         relay_tls: trust,
+        dane: None,
     }
 }
 

@@ -6,6 +6,7 @@
 //! send a bounce to the local sender.
 
 mod client;
+pub mod dane;
 pub mod mta_sts;
 mod resolve;
 
@@ -40,6 +41,9 @@ pub struct QueueContext {
     /// TLS rule or MTA-STS policy asks for a valid certificate. None checks
     /// them against the public roots, which is what real servers need.
     pub relay_tls: Option<tokio_rustls::TlsConnector>,
+    /// Checks DNSSEC-signed TLSA records of other servers (RFC 7672).
+    /// None skips DANE.
+    pub dane: Option<Arc<dane::Dane>>,
 }
 
 /// Runs the delivery loop forever.
@@ -183,9 +187,45 @@ async fn attempt(ctx: &QueueContext, item: &QueuedMessage, server: &mut String) 
             ));
         }
     }
+    // DANE counts when no admin rule decides TLS for the domain and its
+    // MX records are signed.
+    let dane = match &ctx.dane {
+        Some(d) if !plan.from_rule && d.mx_secure(domain).await => Some(d),
+        _ => None,
+    };
+    let mut seen: Vec<(String, dane::DaneState)> = Vec::new();
     let mut last = Outcome::Temporary("no mail server reachable".into());
     for t in targets {
         server.clone_from(&t.host);
+        let mut plan = plan.clone();
+        if let Some(d) = dane {
+            let state = match seen.iter().find(|(h, _)| *h == t.host) {
+                Some((_, s)) => s.clone(),
+                None => {
+                    let s = d.lookup(&t.host).await;
+                    seen.push((t.host.clone(), s.clone()));
+                    s
+                }
+            };
+            match state {
+                dane::DaneState::None => {}
+                dane::DaneState::Pinned(records) => {
+                    plan.need = TlsNeed::Dane;
+                    plan.dane = Some(records);
+                    plan.why = format!("{} publishes DANE records", t.host);
+                }
+                dane::DaneState::EncryptOnly => {
+                    if plan.need < TlsNeed::Encrypted {
+                        plan.need = TlsNeed::Encrypted;
+                        plan.why = format!("{} publishes DANE records", t.host);
+                    }
+                }
+                dane::DaneState::Unusable(why) => {
+                    last = Outcome::Temporary(why);
+                    continue;
+                }
+            }
+        }
         let o = client::deliver(ctx, &t, &plan, &item.sender, &item.recipient, &data).await;
         match o {
             Outcome::Delivered(_) | Outcome::Permanent(_) => return o,
@@ -207,6 +247,8 @@ pub enum TlsNeed {
     Encrypted,
     /// Encrypt with a certificate valid for the MX name, or wait.
     Verified,
+    /// Encrypt with a certificate the server's TLSA records name, or wait.
+    Dane,
 }
 
 /// The TLS rule for one delivery and where it comes from.
@@ -217,6 +259,10 @@ pub struct TlsPlan {
     pub mx: Option<Vec<String>>,
     /// Why TLS is required, for the queue's error message.
     pub why: String,
+    /// An admin's rule for the destination decided; DANE doesn't apply.
+    pub from_rule: bool,
+    /// The TLSA records to check, for [`TlsNeed::Dane`].
+    pub dane: Option<Vec<dane::Tlsa>>,
 }
 
 /// Works out the TLS rule for mail from `sender` to `domain`: an admin's
@@ -249,17 +295,23 @@ pub async fn tls_plan(ctx: &QueueContext, sender: &str, domain: &str) -> Result<
                 }
                 _ => format!("the TLS rule for {domain} asks for encryption"),
             },
+            from_rule: true,
+            dane: None,
         },
         None => match mta_sts::policy_for(ctx, domain).await {
             Some(p) if p.mode == "enforce" => TlsPlan {
                 need: TlsNeed::Verified,
                 mx: Some(p.mx),
                 why: format!("{domain}'s MTA-STS policy asks for a valid certificate"),
+                from_rule: false,
+                dane: None,
             },
             _ => TlsPlan {
                 need: TlsNeed::Opportunistic,
                 mx: None,
                 why: String::new(),
+                from_rule: false,
+                dane: None,
             },
         },
     };
