@@ -186,6 +186,7 @@ fn grant_target(ctx: &WebContext, m: &Manager, b: &Grant) -> ApiResult<i64> {
     if !m.manages_address(&b.account) || !m.manages_address(&b.address) {
         return Err(ApiError::not_found("account"));
     }
+    crate::admin::not_above(ctx, m, &b.address)?;
     Ok(ctx
         .store
         .account_by_address(&b.account)?
@@ -358,6 +359,7 @@ pub async fn add_recipient_map(
     if !m.manages_address(&b.original) || !m.manages_address(&b.target) {
         return Err(ApiError::not_found("domain"));
     }
+    crate::admin::not_above(&ctx, &m, &b.original)?;
     ctx.store.add_recipient_map(&b.original, &b.target)?;
     m.user.audit(
         &ctx,

@@ -754,6 +754,36 @@ async fn address_options_and_who_may_change_them() {
     .await;
     assert_eq!(s, 200);
 
+    // A domain admin can't take a server admin's mail or name, even in
+    // their own domain.
+    let (s, _) = call(
+        &d,
+        &p,
+        "POST",
+        "/api/recipient-maps",
+        json!({ "original": "admin@x.org", "target": "dana@x.org" }),
+    )
+    .await;
+    assert_eq!(s, 403);
+    let (s, _) = call(
+        &d,
+        &p,
+        "POST",
+        "/api/send-as",
+        json!({ "account": "dana@x.org", "address": "Admin@x.org" }),
+    )
+    .await;
+    assert_eq!(s, 403);
+    p.store.add_alias("boss@x.org", "admin@x.org").unwrap();
+    let (s, _) = call(&d, &p, "DELETE", "/api/aliases/boss@x.org", json!(null)).await;
+    assert_eq!(s, 403);
+    let admin_id = id_of(&all, "admin@x.org");
+    assert_eq!(p.store.owner_of("boss@x.org").unwrap(), Some(admin_id));
+    assert_eq!(
+        p.store.resolve_recipient("admin@x.org").unwrap(),
+        Some(admin_id)
+    );
+
     // Everyone makes temporary aliases for themselves.
     let b = client();
     login(&b, &p, "bob@x.org", "long password 1").await;

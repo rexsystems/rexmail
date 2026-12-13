@@ -368,6 +368,30 @@ pub(crate) fn managed_target(ctx: &WebContext, m: &Manager, id: i64) -> ApiResul
     Ok(acc)
 }
 
+/// A domain admin can't route, free or send mail as an address of a
+/// server admin or another domain admin, even in their own domain: a
+/// recipient map would take that person's mail, removing their alias would
+/// let one, and a send-as grant would take their name.
+pub(crate) fn not_above(ctx: &WebContext, m: &Manager, address: &str) -> ApiResult<()> {
+    if m.is_full() {
+        return Ok(());
+    }
+    let Some(id) = ctx.store.owner_of(address)? else {
+        return Ok(());
+    };
+    if id == m.user.info.id {
+        return Ok(());
+    }
+    let acc = target(ctx, id)?;
+    if acc.role == Role::Admin || !ctx.store.managed_domains(id)?.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "only a server admin can change where an admin's mail goes or who sends as them",
+        ));
+    }
+    Ok(())
+}
+
 /// A domain admin can't give one account more room than the whole
 /// domain has.
 fn check_quota_for(ctx: &WebContext, m: &Manager, domain: &str, quota: u64) -> ApiResult<()> {
@@ -567,6 +591,8 @@ pub async fn delete_alias(
     Path(address): Path<String>,
 ) -> ApiResult<Json<Value>> {
     m.check_domain(rexmail_store::domain_of(&address), "alias")?;
+    // Otherwise the address would be free to map to someone else.
+    not_above(&ctx, &m, &address)?;
     let user = &m.user;
     ctx.store.delete_alias(&address)?;
     user.audit(&ctx, "alias removed", &address);
