@@ -164,16 +164,37 @@ pub(crate) struct PushQuery {
     ping: Option<u64>,
 }
 
-/// The states a push event reports, as JSON.
-fn states(st: &rexmail_store::Store, account: i64) -> rexmail_store::Result<serde_json::Value> {
+/// The states a push event reports, per account: the user's own, and
+/// those of people who share folders with them.
+fn states(
+    st: &rexmail_store::Store,
+    account: i64,
+) -> rexmail_store::Result<serde_json::Map<String, serde_json::Value>> {
+    let mut out = serde_json::Map::new();
     let email = st.change_state(account, ChangeKind::Email)?.to_string();
     let mailbox = st.change_state(account, ChangeKind::Mailbox)?.to_string();
-    Ok(json!({
-        "Email": email,
-        "Thread": email,
-        "EmailDelivery": email,
-        "Mailbox": mailbox,
-    }))
+    out.insert(
+        format!("a{account}"),
+        json!({
+            "Email": email,
+            "Thread": email,
+            "EmailDelivery": email,
+            "Mailbox": mailbox,
+        }),
+    );
+    for (owner, _, _) in super::sharers(st, account)? {
+        let email = st.change_state(owner, ChangeKind::Email)?.to_string();
+        let mailbox = st.change_state(owner, ChangeKind::Mailbox)?.to_string();
+        out.insert(
+            format!("a{owner}"),
+            json!({
+                "Email": email,
+                "Thread": email,
+                "Mailbox": mailbox,
+            }),
+        );
+    }
+    Ok(out)
 }
 
 pub(crate) async fn event_source(
@@ -192,7 +213,7 @@ pub(crate) async fn event_source(
     let aid = user.account_id();
     struct Push {
         ctx: Arc<WebContext>,
-        last: Option<serde_json::Value>,
+        last: Option<serde_json::Map<String, serde_json::Value>>,
         version: u64,
         started: tokio::time::Instant,
         done: bool,
@@ -217,19 +238,29 @@ pub(crate) async fn event_source(
                     p.version = v;
                     let now = p.ctx.store.run(move |st| states(st, account)).await.ok()?;
                     let mut changed = serde_json::Map::new();
-                    for (k, val) in now.as_object()? {
-                        let differs = p.last.as_ref().and_then(|l| l.get(k)) != Some(val);
-                        let asked = wanted.as_ref().is_none_or(|w| w.iter().any(|x| x == k));
-                        if differs && asked {
-                            changed.insert(k.clone(), val.clone());
+                    for (acc, types) in &now {
+                        let before = p.last.as_ref().and_then(|l| l.get(acc));
+                        let mut diff = serde_json::Map::new();
+                        for (k, val) in types.as_object()? {
+                            let differs = before.and_then(|b| b.get(k)) != Some(val);
+                            let asked = wanted.as_ref().is_none_or(|w| w.iter().any(|x| x == k));
+                            if differs && asked {
+                                diff.insert(k.clone(), val.clone());
+                            }
+                        }
+                        if !diff.is_empty() {
+                            changed.insert(acc.clone(), diff.into());
                         }
                     }
                     let first = p.last.is_none();
                     p.last = Some(now);
                     if first || !changed.is_empty() {
+                        if first && changed.is_empty() {
+                            changed.insert(aid.clone(), json!({}));
+                        }
                         let body = json!({
                             "@type": "StateChange",
-                            "changed": { aid.clone(): changed },
+                            "changed": changed,
                         });
                         p.done = close_after_state && !first;
                         let ev = Event::default().event("state").data(body.to_string());

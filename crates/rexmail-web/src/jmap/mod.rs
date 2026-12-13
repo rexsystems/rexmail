@@ -299,7 +299,7 @@ fn session_state(user: &JmapUser, owners: &[(i64, String, bool)]) -> String {
 
 /// The people who share folders with this account: their id, address
 /// and whether everything they share is read-only.
-fn sharers(st: &Store, account: i64) -> rexmail_store::Result<Vec<(i64, String, bool)>> {
+pub(super) fn sharers(st: &Store, account: i64) -> rexmail_store::Result<Vec<(i64, String, bool)>> {
     let mut out: Vec<(i64, String, bool)> = Vec::new();
     for sh in st.shared_with(account)? {
         let writes = sh.rights.chars().any(|c| "swipte".contains(c));

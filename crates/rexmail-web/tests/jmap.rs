@@ -736,3 +736,50 @@ async fn folders_others_share_show_as_their_accounts() {
     let r = ana.on(&shared, "Email/query", json!({})).await;
     assert_eq!(r[1]["type"], "accountNotFound", "{r:?}");
 }
+
+#[tokio::test]
+async fn push_tells_about_changes_in_shared_folders() {
+    let s = start().await;
+    let mihai_id = s
+        .store
+        .account_by_address("mihai@example.com")
+        .unwrap()
+        .unwrap()
+        .id;
+    s.store
+        .share_mailbox(mihai_id, "INBOX", "ana@example.com", "lr")
+        .unwrap();
+    let ana = Jmap::new(&s, "ana@example.com").await;
+    let mut res = ana
+        .c
+        .get(format!(
+            "{}/jmap/eventsource?types=Email&closeafter=no&ping=0",
+            s.url
+        ))
+        .header("authorization", &ana.auth)
+        .send()
+        .await
+        .unwrap();
+    let first = String::from_utf8(res.chunk().await.unwrap().unwrap().to_vec()).unwrap();
+    assert!(first.contains(&format!("\"a{mihai_id}\"")), "{first}");
+    deliver(&s.store, "mihai@example.com", "pentru echipă", "salut");
+    let next = tokio::time::timeout(Duration::from_secs(10), res.chunk())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let next = String::from_utf8(next.to_vec()).unwrap();
+    let data: Value = serde_json::from_str(
+        next.lines()
+            .find_map(|l| l.strip_prefix("data:"))
+            .unwrap()
+            .trim(),
+    )
+    .unwrap();
+    let changed = data["changed"].as_object().unwrap();
+    assert_eq!(changed.len(), 1, "{next}");
+    assert!(
+        changed[&format!("a{mihai_id}")]["Email"].is_string(),
+        "{next}"
+    );
+}
