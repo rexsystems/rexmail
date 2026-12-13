@@ -119,6 +119,11 @@ pub struct TlsConfig {
     /// checks DNSSEC signatures itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dane: bool,
+    /// Count how TLS went with other domains' servers and send each domain
+    /// that publishes a `_smtp._tls` record a daily report (RFC 8460).
+    /// Off unless turned on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reports: bool,
 }
 
 /// Checks on mail from other servers.
@@ -519,6 +524,7 @@ mod tests {
         let cfg = Config::from_toml(base).unwrap();
         assert!(!cfg.filter.greylist.enabled);
         assert!(!cfg.tls.dane, "DANE is off unless asked");
+        assert!(!cfg.tls.reports, "TLS reports are off unless asked");
         assert!(
             Config::from_toml(&format!("{base}[tls]\ndane = true\n"))
                 .unwrap()

@@ -595,7 +595,12 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         } else {
             None
         },
+        tls_reports: config.tls.reports,
+        tls_report_rua: None,
     });
+    if config.tls.reports {
+        tokio::spawn(tls_reports(queue.clone(), delivery.clone()));
+    }
     tokio::spawn(rexmail_queue::run(queue));
     tokio::spawn(maintenance(store.clone(), config.logs.clone()));
     tokio::spawn(delivery.clone().send_later_loop());
@@ -669,6 +674,50 @@ fn listener_list(config: &Config) -> Vec<(String, std::net::SocketAddr)> {
 /// MTA-STS policies past their max_age, sends older than a day, room
 /// bookings that ended a month ago, temporary aliases whose time is up and
 /// log entries past their days.
+/// Sends yesterday's TLS reports (RFC 8460) once the day is over:
+/// HTTPS ones directly, mail ones signed and queued like any other mail.
+async fn tls_reports(
+    queue: Arc<rexmail_queue::QueueContext>,
+    delivery: Arc<rexmail_delivery::Delivery>,
+) {
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    loop {
+        tick.tick().await;
+        let d = delivery.clone();
+        let mail = move |r: rexmail_queue::tlsrpt::MailReport| -> Result<(), String> {
+            let st = &d.store;
+            let from = format!("tls-reports@{}", d.hostname);
+            // Sign as the hosted domain the server's name belongs to.
+            let mut sign_as = d.hostname.as_str();
+            let mut candidate = d.hostname.as_str();
+            loop {
+                if st.accepts_domain(candidate).unwrap_or(false) {
+                    sign_as = candidate;
+                    break;
+                }
+                match candidate.split_once('.') {
+                    Some((_, rest)) if rest.contains('.') => candidate = rest,
+                    _ => break,
+                }
+            }
+            let received = d.received("localhost", "TLSRPT", 0);
+            d.finish(
+                st,
+                &from,
+                &[rexmail_delivery::Recipient::Remote(r.to)],
+                &received,
+                &r.message,
+                Some(sign_as),
+                None,
+                rexmail_delivery::Source::default(),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        };
+        rexmail_queue::tlsrpt::send_due(&queue, &mail).await;
+    }
+}
+
 async fn maintenance(store: Store, logs: rexmail_config::LogsConfig) {
     let mut tick = tokio::time::interval(Duration::from_secs(3600));
     loop {

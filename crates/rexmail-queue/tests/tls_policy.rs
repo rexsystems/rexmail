@@ -69,6 +69,8 @@ fn ctx(store: Store, addr: SocketAddr, trust: Option<tokio_rustls::TlsConnector>
         wake: Default::default(),
         relay_tls: trust,
         dane: None,
+        tls_reports: false,
+        tls_report_rua: None,
     }
 }
 
@@ -245,4 +247,73 @@ async fn mta_sts_policies() {
         send(&ctx(local.clone(), secure, None)).await,
         Outcome::Delivered(_)
     ));
+}
+
+#[tokio::test]
+async fn tls_reports_count_sessions_and_go_out_the_next_day() {
+    let (_d1, local) = store_with("local.example", "a@local.example");
+    let (_d2, r1) = store_with("remote.example", "b@remote.example");
+    let (secure, trust) = remote(r1, true).await;
+    local
+        .put_mta_sts(
+            "remote.example",
+            &StoredSts {
+                policy_id: "1".into(),
+                mode: "testing".into(),
+                mx: vec!["*.remote.example".into()],
+                max_age: 86_400,
+                fetched_at: now(),
+                checked_at: now(),
+            },
+        )
+        .unwrap();
+    let mut c = ctx(local.clone(), secure, Some(trust));
+    c.tls_reports = true;
+    c.tls_report_rua = Some(Box::new(|d: &str| {
+        (d == "remote.example").then(|| vec!["mailto:tls@remote.example".to_owned()])
+    }));
+    assert!(matches!(send(&c).await, Outcome::Delivered(_)));
+    assert!(matches!(send(&c).await, Outcome::Delivered(_)));
+
+    // Testing mode: the self-signed certificate is let through, but the
+    // report says it isn't trusted.
+    let today = rexmail_queue::tlsrpt::day_of(now());
+    let counts = local.tlsrpt_counts(today).unwrap();
+    assert_eq!(counts.len(), 1, "{counts:?}");
+    assert_eq!(counts[0].policy, "sts");
+    assert_eq!(counts[0].mx, MX);
+    assert_eq!(counts[0].result, "certificate-not-trusted");
+    assert_eq!(counts[0].count, 2);
+
+    // Nothing goes out for a day that isn't over.
+    let sent = std::sync::Mutex::new(Vec::new());
+    let mail = |r: rexmail_queue::tlsrpt::MailReport| {
+        sent.lock().unwrap().push(r);
+        Ok(())
+    };
+    assert_eq!(rexmail_queue::tlsrpt::send_due(&c, &mail).await, 0);
+
+    // Move the counts to yesterday: the report is sent and forgotten.
+    let detail = counts[0].detail.clone();
+    local.tlsrpt_forget(today).unwrap();
+    for _ in 0..2 {
+        local
+            .tlsrpt_count(
+                today - 1,
+                "remote.example",
+                "sts",
+                &detail,
+                MX,
+                "certificate-not-trusted",
+            )
+            .unwrap();
+    }
+    assert_eq!(rexmail_queue::tlsrpt::send_due(&c, &mail).await, 1);
+    let sent = sent.into_inner().unwrap();
+    assert_eq!(sent[0].to, "tls@remote.example");
+    let m = String::from_utf8(sent[0].message.clone()).unwrap();
+    assert!(m.contains("\"failed-session-count\":2"), "{m}");
+    assert!(m.contains("\"policy-type\":\"sts\""));
+    assert!(m.contains("mode: testing"));
+    assert!(local.tlsrpt_days_before(today + 1).unwrap().is_empty());
 }

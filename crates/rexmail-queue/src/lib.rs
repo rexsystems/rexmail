@@ -9,6 +9,7 @@ mod client;
 pub mod dane;
 pub mod mta_sts;
 mod resolve;
+pub mod tlsrpt;
 
 pub use client::Outcome;
 pub use resolve::{Resolver, Target};
@@ -44,7 +45,15 @@ pub struct QueueContext {
     /// Checks DNSSEC-signed TLSA records of other servers (RFC 7672).
     /// None skips DANE.
     pub dane: Option<Arc<dane::Dane>>,
+    /// Count how TLS went with other servers and send daily TLS reports
+    /// (RFC 8460) to domains that ask for them.
+    pub tls_reports: bool,
+    /// Where each domain wants its TLS reports, for tests without DNS.
+    pub tls_report_rua: Option<RuaLookup>,
 }
+
+/// Finds a domain's TLS report addresses without DNS.
+pub type RuaLookup = Box<dyn Fn(&str) -> Option<Vec<String>> + Send + Sync>;
 
 /// Runs the delivery loop forever.
 pub async fn run(ctx: Arc<QueueContext>) {
@@ -212,6 +221,7 @@ async fn attempt(ctx: &QueueContext, item: &QueuedMessage, server: &mut String) 
                 dane::DaneState::Pinned(records) => {
                     plan.need = TlsNeed::Dane;
                     plan.dane = Some(records);
+                    plan.audit_cert = false;
                     plan.why = format!("{} publishes DANE records", t.host);
                 }
                 dane::DaneState::EncryptOnly => {
@@ -221,12 +231,22 @@ async fn attempt(ctx: &QueueContext, item: &QueuedMessage, server: &mut String) 
                     }
                 }
                 dane::DaneState::Unusable(why) => {
+                    plan.need = TlsNeed::Dane;
+                    tlsrpt::count(
+                        ctx,
+                        domain,
+                        &plan,
+                        &t.host,
+                        tlsrpt::Seen::Failed("dnssec-invalid"),
+                    )
+                    .await;
                     last = Outcome::Temporary(why);
                     continue;
                 }
             }
         }
-        let o = client::deliver(ctx, &t, &plan, &item.sender, &item.recipient, &data).await;
+        let (o, seen) = client::deliver(ctx, &t, &plan, &item.sender, &item.recipient, &data).await;
+        tlsrpt::count(ctx, domain, &plan, &t.host, seen).await;
         match o {
             Outcome::Delivered(_) | Outcome::Permanent(_) => return o,
             // A connection problem: try the next server.
@@ -263,6 +283,11 @@ pub struct TlsPlan {
     pub from_rule: bool,
     /// The TLSA records to check, for [`TlsNeed::Dane`].
     pub dane: Option<Vec<dane::Tlsa>>,
+    /// The domain's MTA-STS policy as text, for TLS reports.
+    pub sts: Option<Vec<String>>,
+    /// The policy is in testing mode: check the certificate for the
+    /// report without refusing it.
+    pub audit_cert: bool,
 }
 
 /// Works out the TLS rule for mail from `sender` to `domain`: an admin's
@@ -297,21 +322,41 @@ pub async fn tls_plan(ctx: &QueueContext, sender: &str, domain: &str) -> Result<
             },
             from_rule: true,
             dane: None,
+            sts: None,
+            audit_cert: false,
         },
         None => match mta_sts::policy_for(ctx, domain).await {
-            Some(p) if p.mode == "enforce" => TlsPlan {
-                need: TlsNeed::Verified,
-                mx: Some(p.mx),
-                why: format!("{domain}'s MTA-STS policy asks for a valid certificate"),
-                from_rule: false,
-                dane: None,
-            },
-            _ => TlsPlan {
+            Some(p) => {
+                let mut lines = vec!["version: STSv1".to_owned(), format!("mode: {}", p.mode)];
+                lines.extend(p.mx.iter().map(|m| format!("mx: {m}")));
+                lines.push(format!("max_age: {}", p.max_age));
+                let enforce = p.mode == "enforce";
+                TlsPlan {
+                    need: if enforce {
+                        TlsNeed::Verified
+                    } else {
+                        TlsNeed::Opportunistic
+                    },
+                    mx: enforce.then_some(p.mx),
+                    why: if enforce {
+                        format!("{domain}'s MTA-STS policy asks for a valid certificate")
+                    } else {
+                        String::new()
+                    },
+                    from_rule: false,
+                    dane: None,
+                    sts: Some(lines),
+                    audit_cert: !enforce,
+                }
+            }
+            None => TlsPlan {
                 need: TlsNeed::Opportunistic,
                 mx: None,
                 why: String::new(),
                 from_rule: false,
                 dane: None,
+                sts: None,
+                audit_cert: false,
             },
         },
     };

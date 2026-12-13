@@ -1,6 +1,6 @@
 //! A small SMTP client for delivering to other servers.
 
-use crate::{QueueContext, Target, TlsNeed, TlsPlan};
+use crate::{QueueContext, Target, TlsNeed, TlsPlan, tlsrpt::Seen};
 use rexmail_store::RelayHost;
 use rustls::{
     DigitallySignedStruct, SignatureScheme,
@@ -99,13 +99,16 @@ pub async fn deliver(
     sender: &str,
     recipient: &str,
     data: &[u8],
-) -> Outcome {
-    match deliver_inner(ctx, target, plan, sender, recipient, data).await {
+) -> (Outcome, Seen) {
+    let mut seen = Seen::Nothing;
+    let o = match deliver_inner(ctx, target, plan, sender, recipient, data, &mut seen).await {
         Ok(o) => o,
         Err(e) => Outcome::Temporary(format!("{} ({}): {e}", target.host, target.addr)),
-    }
+    };
+    (o, seen)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn deliver_inner(
     ctx: &QueueContext,
     target: &Target,
@@ -113,6 +116,7 @@ async fn deliver_inner(
     sender: &str,
     recipient: &str,
     data: &[u8],
+    seen: &mut Seen,
 ) -> io::Result<Outcome> {
     let t = ctx.timeout;
     let tcp = timeout(t, TcpStream::connect(target.addr))
@@ -145,14 +149,28 @@ async fn deliver_inner(
             let tls = match timeout(t, tls.connect(name, io.into_inner())).await {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) if must => {
+                    *seen = Seen::Failed(crate::tlsrpt::failure_kind(&e));
                     return Ok(Outcome::Temporary(format!(
                         "TLS with {} failed ({e}), and {}",
                         target.host, plan.why
                     )));
                 }
-                Ok(Err(e)) => return Err(e),
+                Ok(Err(e)) => {
+                    *seen = Seen::Failed(crate::tlsrpt::failure_kind(&e));
+                    return Err(e);
+                }
                 Err(_) => return Err(io::Error::new(io::ErrorKind::TimedOut, "TLS timeout")),
             };
+            *seen = Seen::Ok;
+            if plan.audit_cert
+                && let Some(certs) = tls.get_ref().1.peer_certificates()
+            {
+                *seen = crate::tlsrpt::audit_certificate(
+                    &crate::tlsrpt::public_verifier(),
+                    certs,
+                    &target.host,
+                );
+            }
             let mut io = BufReader::new(tls);
             let ehlo = cmd(&mut io, &format!("EHLO {}", ctx.hostname), t).await?;
             if ehlo.code != 250 {
@@ -161,16 +179,20 @@ async fn deliver_inner(
             return transaction(&mut io, &ehlo.text, sender, recipient, data, t).await;
         }
         if must {
+            *seen = Seen::Failed("starttls-not-supported");
             return Ok(Outcome::Temporary(format!(
                 "{} refused STARTTLS ({} {}), and {}",
                 target.host, r.code, r.text, plan.why
             )));
         }
     } else if must {
+        *seen = Seen::Failed("starttls-not-supported");
         return Ok(Outcome::Temporary(format!(
             "{} doesn't offer STARTTLS, and {}",
             target.host, plan.why
         )));
+    } else if plan.audit_cert {
+        *seen = Seen::Failed("starttls-not-supported");
     }
     transaction(&mut io, &ehlo.text, sender, recipient, data, t).await
 }

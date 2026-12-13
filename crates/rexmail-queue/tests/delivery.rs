@@ -56,6 +56,8 @@ fn queue_ctx(store: Store, addr: SocketAddr) -> Arc<QueueContext> {
         wake: Default::default(),
         relay_tls: None,
         dane: None,
+        tls_reports: false,
+        tls_report_rua: None,
     })
 }
 
@@ -218,6 +220,8 @@ async fn sends_through_a_relay_host() {
     let mut ctx = QueueContext {
         relay_tls: Some(tls),
         dane: None,
+        tls_reports: false,
+        tls_report_rua: None,
         ..Arc::try_unwrap(queue_ctx(local.clone(), dead_addr))
             .ok()
             .unwrap()

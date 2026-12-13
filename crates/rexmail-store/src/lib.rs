@@ -23,6 +23,7 @@ mod sharing;
 mod spam;
 pub mod time;
 mod tls;
+mod tlsrpt;
 
 pub use addressing::{
     AliasDomain, BccKind, BccMap, DomainOptions, MAX_TEMPORARY_ALIASES, MAX_TEMPORARY_DAYS,
@@ -63,6 +64,7 @@ pub use spam::{
 pub use tls::{
     AccountTls, MAX_TLS_POLICIES, StoredSts, TlsPolicy, TlsPolicyEntry, valid_tls_domain,
 };
+pub use tlsrpt::TlsRptCount;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
