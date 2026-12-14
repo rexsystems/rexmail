@@ -22,6 +22,7 @@
 
 mod addressing;
 mod admin;
+mod ai;
 mod assets;
 mod auth;
 mod autoconfig;
@@ -52,6 +53,7 @@ mod tls;
 mod totp;
 mod webhooks;
 
+pub use ai::Ai;
 pub use monitor::{Monitor, serve_monitoring};
 pub use server::{http_redirect, https_config, serve_https, serve_https_behind};
 
@@ -109,6 +111,8 @@ pub struct WebContext {
     pub monitor: Arc<Monitor>,
     /// Single sign-on with OpenID Connect, when it is set up.
     pub oidc: Option<Arc<oidc::Oidc>>,
+    /// Help from Claude in the webmail; off unless configured.
+    pub ai: Arc<Ai>,
 }
 
 /// Short-lived state between two steps of a login or a setup.
@@ -187,6 +191,7 @@ impl WebContext {
             backup: None,
             logs: rexmail_config::LogsConfig::default(),
             oidc: None,
+            ai: Arc::new(Ai::off()),
         }
     }
 
@@ -325,6 +330,10 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
                 .delete(openpgp::remove)
                 .layer(DefaultBodyLimit::max(256 * 1024)),
         )
+        .route("/me/ai", get(ai::get_mine).put(ai::set_mine))
+        .route("/me/ai/summarize", post(ai::summarize))
+        .route("/me/ai/draft", post(ai::draft))
+        .route("/ai", get(ai::status))
         .route("/me/spam", get(spam::get_spam).put(spam::set_spam))
         .route("/me/spam/notify", put(spam::set_notify))
         .route("/me/spam/lists", post(spam::add_list))

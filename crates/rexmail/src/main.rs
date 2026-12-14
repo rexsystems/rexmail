@@ -560,6 +560,7 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
             info!("single sign-on through {}", o.issuer);
             web.oidc = Some(Arc::new(rexmail_web::oidc::Oidc::new(o.clone(), secret)));
         }
+        web.ai = Arc::new(rexmail_web::Ai::from_config(&config.ai));
         let app = rexmail_web::router(Arc::new(web));
         let acceptor = rexmail_web::https_config(rexmail_acme::HttpsCerts {
             live: live.clone(),

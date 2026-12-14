@@ -7,6 +7,7 @@
 
 mod addressing;
 mod admin;
+mod ai;
 mod apikeys;
 mod apppass;
 mod autoreply;
@@ -36,6 +37,7 @@ pub use addressing::{
     PlusMode, RecipientMap, Resolved, SendAsGrant, TemporaryAlias, tag_folder,
 };
 pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSession};
+pub use ai::ai_day;
 pub use apikeys::{ApiKey, RelayHost, Scope, api_key_hash, check_networks, ip_in};
 pub use apppass::{AppPassword, Protocol, app_password_hash};
 pub use autoreply::{AutoReply, MAX_AUTO_REPLIES, MAX_TEMPLATES, ReplyTemplate};

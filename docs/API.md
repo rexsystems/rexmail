@@ -312,3 +312,33 @@ with what `PushSubscription.toJSON()` gives, `DELETE /api/me/push` with
 `{"endpoint": …}` for this browser, `DELETE /api/me/push/{id}` for another
 device, `PUT /api/me/push/settings` with `{"hide_content": true}` and
 `POST /api/me/push/test`.
+
+## AI help
+
+With `[ai] enabled = true` in the server's settings and an Anthropic API key
+(`api_key_file`, or the `ANTHROPIC_API_KEY` environment variable), people can
+turn on **AI help** for themselves in the panel. Their messages then show
+**Summarize** and **Draft reply**. Nothing goes to Anthropic before a click.
+After a click, the server sends that one message's sender, recipients,
+subject and text (HTML turned into text, cut at `max_input_bytes`) to the
+Messages API, along with the person's instruction for a draft. A draft opens
+as a reply in the compose window. It is never sent by itself.
+
+The panel's API (session only):
+
+- `GET /api/me/ai`: whether the server offers it, whether it is on for you,
+  the model, and your requests today against `daily_limit`.
+- `PUT /api/me/ai` with `{"enabled": true}`.
+- `POST /api/me/ai/summarize` with `{"mailbox_id": 3, "uid": 42}` answers
+  `{"summary": "…"}`.
+- `POST /api/me/ai/draft` with `{"mailbox_id": 3, "uid": 42, "instruction":
+  "say yes, propose Tuesday"}` (at most 1000 characters) answers
+  `{"text": "…"}`.
+- `GET /api/ai` (admins): whether it is on, why not if the key is missing,
+  and how many people turned it on.
+
+Only mail you may read can be used: your own folders, and shared folders that
+allow reading. Each request counts against your daily limit, which resets at
+midnight UTC (429 past it). API errors come back as plain messages: 502 when
+the server's key or account is refused, 503 when Claude is busy or rate
+limited, and 422 when Claude declines.

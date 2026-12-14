@@ -122,6 +122,14 @@ export interface Overview {
   } | null;
   listeners: { name: string; addr: string }[];
   recent: AuditEntry[];
+  ai: {
+    configured: boolean;
+    enabled: boolean;
+    problem: string | null;
+    model: string;
+    daily_limit: number;
+    people: number;
+  };
 }
 
 export interface Domain {

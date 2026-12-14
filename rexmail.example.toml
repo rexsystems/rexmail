@@ -65,3 +65,22 @@ delivery_days = 30  # mail sent, received, put off and refused
 login_days = 90     # sign-ins, the failed ones too
 audit_days = 0      # changes made by admins, kept for good
 dmarc_report_days = 180  # DMARC reports from other providers
+
+[ai]
+# Help from Claude in the webmail: a summary of a message, or a reply
+# drafted from a short instruction, opened for the person to edit and send.
+# Off unless turned on here; each person must then also turn it on for
+# themselves under Settings. Nothing is sent to Anthropic until they click,
+# and then the message's text goes to Anthropic's API.
+# enabled = true
+# The Anthropic API key, in a file only rexmail can read. Without it, the
+# key comes from the ANTHROPIC_API_KEY environment variable.
+# api_key_file = "/etc/rexmail/anthropic.key"
+# The model, and how hard it thinks (low, medium, high, xhigh or max).
+# A cheaper model such as claude-haiku-5-5 is fine for summaries.
+# model = "claude-opus-5-5"
+# effort = "low"
+# Most bytes of a message sent along; the rest is cut.
+# max_input_bytes = 49152
+# Most requests one person may make in a day.
+# daily_limit = 50

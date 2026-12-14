@@ -116,6 +116,19 @@ export function OverviewPage() {
             status={data.queue === 0 ? "Empty" : "Waiting"}
           />
           <HealthRow
+            label="AI help (Claude)"
+            detail={
+              data.ai.enabled
+                ? `${data.ai.model}, ${data.ai.daily_limit} requests a day each; ${data.ai.people} ${data.ai.people === 1 ? "person has" : "people have"} turned it on`
+                : data.ai.configured
+                  ? `Turned on in the settings, but off: ${data.ai.problem ?? "unknown problem"}`
+                  : "Off. Turn it on under [ai] in the server's settings."
+            }
+            value={null}
+            tone={data.ai.enabled ? "success" : data.ai.configured ? "destructive" : "secondary"}
+            status={data.ai.enabled ? "On" : data.ai.configured ? "No key" : "Off"}
+          />
+          <HealthRow
             label="Turned-off accounts"
             detail={data.disabled === 0 ? "None" : "They keep their mail but can't sign in"}
             value={<span className="text-muted-foreground">{data.disabled}</span>}

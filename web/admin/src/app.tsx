@@ -36,6 +36,7 @@ import { ForwardingPage } from "@/pages/forwarding";
 import { ResourcesPage } from "@/pages/resources";
 import { TlsPage } from "@/pages/tls";
 import { TemporaryAddressesPage } from "@/pages/temporary-addresses";
+import { AiPage } from "@/pages/ai";
 import { NotificationsPage } from "@/pages/notifications";
 import { WebhooksPage } from "@/pages/webhooks";
 import { EncryptionKeysPage } from "@/pages/encryption-keys";
@@ -137,6 +138,7 @@ export function App() {
         <Route path="webhooks" element={<WebhooksPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="encryption-keys" element={<EncryptionKeysPage />} />
+        <Route path="ai" element={<AiPage />} />
         <Route path="spam" element={<SpamPage />} />
         <Route path="quarantine" element={<QuarantinePage />} />
         <Route path="*" element={<Navigate to={home} replace />} />

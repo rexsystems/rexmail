@@ -39,6 +39,8 @@ pub struct Config {
     pub filter: FilterConfig,
     #[serde(default)]
     pub logs: LogsConfig,
+    #[serde(default)]
+    pub ai: AiConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -266,6 +268,67 @@ impl Default for FilterConfig {
             antivirus: AntivirusConfig::default(),
         }
     }
+}
+
+/// Help from Claude in the webmail (summaries and reply drafts), under
+/// `[ai]`. Off unless asked; each person must also turn it on for
+/// themselves, and nothing is sent to Anthropic until they click.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// A file holding the Anthropic API key. Without it, the key comes
+    /// from the `ANTHROPIC_API_KEY` environment variable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_file: Option<PathBuf>,
+    /// The Claude model to use.
+    #[serde(default = "default_ai_model")]
+    pub model: String,
+    /// How hard the model thinks: `low`, `medium`, `high`, `xhigh` or
+    /// `max`; empty sends none, for models that don't take it.
+    #[serde(default = "default_ai_effort")]
+    pub effort: String,
+    /// Most bytes of a message sent along; the rest is cut.
+    #[serde(default = "default_ai_max_input")]
+    pub max_input_bytes: usize,
+    /// Most requests one person may make in a day (UTC).
+    #[serde(default = "default_ai_daily_limit")]
+    pub daily_limit: u32,
+    /// Where the API is. Only tests change it, to a server of their own;
+    /// it can't be set in the file.
+    #[serde(skip)]
+    pub base_url: Option<String>,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_key_file: None,
+            model: default_ai_model(),
+            effort: default_ai_effort(),
+            max_input_bytes: default_ai_max_input(),
+            daily_limit: default_ai_daily_limit(),
+            base_url: None,
+        }
+    }
+}
+
+fn default_ai_model() -> String {
+    "claude-opus-5-5".into()
+}
+
+fn default_ai_effort() -> String {
+    "low".into()
+}
+
+fn default_ai_max_input() -> usize {
+    48 * 1024
+}
+
+fn default_ai_daily_limit() -> u32 {
+    50
 }
 
 /// How many days the logs in the panel are kept. 0 keeps them for good.
@@ -672,6 +735,36 @@ impl Config {
                 ));
             }
         }
+        let ai = &self.ai;
+        if ai.model.is_empty()
+            || ai.model.len() > 100
+            || !ai
+                .model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._@:".contains(&b))
+        {
+            return Err(ConfigError::Invalid(
+                "ai.model must be a model id like claude-opus-5-5".into(),
+            ));
+        }
+        if !matches!(
+            ai.effort.as_str(),
+            "" | "low" | "medium" | "high" | "xhigh" | "max"
+        ) {
+            return Err(ConfigError::Invalid(
+                "ai.effort must be low, medium, high, xhigh, max or empty".into(),
+            ));
+        }
+        if !(1024..=1024 * 1024).contains(&ai.max_input_bytes) {
+            return Err(ConfigError::Invalid(
+                "ai.max_input_bytes must be between 1024 and 1048576".into(),
+            ));
+        }
+        if ai.daily_limit == 0 || ai.daily_limit > 10_000 {
+            return Err(ConfigError::Invalid(
+                "ai.daily_limit must be between 1 and 10000".into(),
+            ));
+        }
         let g = &self.filter.greylist;
         if g.enabled {
             if g.delay_minutes == 0 || g.delay_minutes > 60 {
@@ -736,6 +829,37 @@ mod tests {
         assert!(Config::from_toml(&bad).is_err());
         let bad = format!("{base}[filter.antivirus]\nenabled = true\nclamd = \"clamav\"\n");
         assert!(Config::from_toml(&bad).is_err());
+    }
+
+    #[test]
+    fn ai_is_off_unless_asked() {
+        let base = "[server]\nhostname = \"mail.example.com\"\n";
+        let cfg = Config::from_toml(base).unwrap();
+        assert!(!cfg.ai.enabled);
+        assert_eq!(cfg.ai.model, "claude-opus-5-5");
+        let on = format!(
+            "{base}[ai]\nenabled = true\napi_key_file = \"/etc/rexmail/anthropic.key\"\nmodel = \"claude-haiku-5-5\"\ndaily_limit = 20\n"
+        );
+        let cfg = Config::from_toml(&on).unwrap();
+        assert!(cfg.ai.enabled);
+        assert_eq!(
+            (cfg.ai.model.as_str(), cfg.ai.daily_limit),
+            ("claude-haiku-5-5", 20)
+        );
+        for bad in [
+            "model = \"\"",
+            "model = \"a b\"",
+            "effort = \"huge\"",
+            "max_input_bytes = 10",
+            "daily_limit = 0",
+            // Only tests point it elsewhere.
+            "base_url = \"http://127.0.0.1\"",
+        ] {
+            assert!(
+                Config::from_toml(&format!("{base}[ai]\n{bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

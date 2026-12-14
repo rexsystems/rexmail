@@ -93,6 +93,8 @@ const MIGRATIONS: &[&str] = &[
     crate::bimi::MIGRATION,
     // 25: OpenPGP keys for WKD and Autocrypt.
     crate::openpgp::MIGRATION,
+    // 26: help from Claude in the webmail.
+    crate::ai::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

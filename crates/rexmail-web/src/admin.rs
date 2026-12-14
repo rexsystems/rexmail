@@ -109,6 +109,7 @@ pub async fn overview(
         "certificate": certificate_json(&ctx),
         "listeners": listeners,
         "recent": recent,
+        "ai": crate::ai::status_json(&ctx)?,
     })))
 }
 

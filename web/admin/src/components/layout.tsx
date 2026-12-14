@@ -41,6 +41,7 @@ import {
   KeyRoundIcon,
   ShieldBanIcon,
   ShieldXIcon,
+  SparklesIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
@@ -524,6 +525,10 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
         <NavLink to="/filters" onClick={onNavigate} className={linkClass}>
           <ForwardIcon className="size-4 opacity-70" />
           Forwarding and filters
+        </NavLink>
+        <NavLink to="/ai" onClick={onNavigate} className={linkClass}>
+          <SparklesIcon className="size-4 opacity-70" />
+          AI help
         </NavLink>
         <NavLink to="/notifications" onClick={onNavigate} className={linkClass}>
           <BellIcon className="size-4 opacity-70" />

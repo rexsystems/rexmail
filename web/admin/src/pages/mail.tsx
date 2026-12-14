@@ -26,6 +26,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
 
+import { AiTools } from "@/components/mail/ai";
 import { HtmlBody, TextBody } from "@/components/mail/body";
 import { type Draft, useCompose } from "@/components/mail/compose";
 import { SnoozeMenu, snoozeTime } from "@/components/mail/snooze";
@@ -45,6 +46,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useAi } from "@/lib/ai";
 import { api } from "@/lib/api";
 import { bytes, dateTime } from "@/lib/format";
 import {
@@ -160,6 +162,7 @@ export function MailPage() {
   const compose = useCompose();
   const folders = useFolders();
   const identities = useIdentities();
+  const ai = useAi();
 
   const folder: Folder | undefined = useMemo(() => {
     const list = folders.data ?? [];
@@ -393,7 +396,7 @@ export function MailPage() {
   );
 
   const reply = useCallback(
-    (m: FullMessage, all: boolean) => {
+    (m: FullMessage, all: boolean, draft?: string) => {
       const target = m.reply_to.length ? m.reply_to : m.from;
       const to = target.map(personFull);
       let cc: string[] = [];
@@ -411,7 +414,7 @@ export function MailPage() {
         to: to.join(", "),
         cc: cc.join(", "),
         subject: withPrefix("Re", m.subject),
-        text: quote(m),
+        text: draft ? `${draft}${quote(m)}` : quote(m),
         inReplyTo: { mailbox_id: m.mailbox_id, uid: m.uid },
       });
     },
@@ -920,6 +923,15 @@ export function MailPage() {
               ) : null
             }
             onUnsnooze={inSnoozed ? () => unsnooze.mutate([uid]) : undefined}
+            aiTools={
+              ai.data?.enabled && !message.data.draft ? (
+                <AiTools
+                  key={`${message.data.mailbox_id}-${message.data.uid}`}
+                  m={message.data}
+                  onDraft={(text) => reply(message.data!, false, text)}
+                />
+              ) : null
+            }
             onFlag={() =>
               flags.mutate({
                 uids: [uid],
@@ -1116,6 +1128,7 @@ function Reader({
   snoozeMenu,
   snoozedUntil,
   onUnsnooze,
+  aiTools,
 }: {
   m: FullMessage;
   folder: Folder;
@@ -1132,6 +1145,7 @@ function Reader({
   snoozeMenu: React.ReactNode;
   snoozedUntil: number | null;
   onUnsnooze?: () => void;
+  aiTools: React.ReactNode;
 }) {
   const from = m.from[0];
   const many = m.to.length + m.cc.length > 1;
@@ -1252,6 +1266,7 @@ function Reader({
               {dateTime(m.date)}
             </time>
           </div>
+          {aiTools}
           {(snoozedUntil || onUnsnooze) && (
             <div className="mt-5 flex items-center gap-2 rounded-md bg-primary/[0.06] px-3 py-2 text-sm">
               <AlarmClockIcon className="size-4 shrink-0 text-primary" />

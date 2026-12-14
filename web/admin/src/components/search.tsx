@@ -98,6 +98,7 @@ const places: { to: string; label: string; words: string; who: Who }[] = [
   { to: "/import", label: "Import mail", words: "imap sync migrate move gmail", who: "all" },
   { to: "/temporary-addresses", label: "Temporary addresses", words: "disposable throwaway alias", who: "all" },
   { to: "/encryption-keys", label: "Encryption keys", words: "openpgp pgp gpg gnupg public key wkd autocrypt encrypt", who: "all" },
+  { to: "/ai", label: "AI help", words: "claude anthropic summarize summary draft reply assistant", who: "all" },
   { to: "/notifications", label: "Notifications", words: "push alert phone desktop browser app install new mail lock screen", who: "all" },
   { to: "/webhooks", label: "Webhooks", words: "webhook http post json automation zapier n8n notify integration delivered bounced deferred bounce events", who: "all" },
   { to: "/filters", label: "Forwarding and filters", words: "sieve rules vacation away out of office auto reply", who: "all" },
