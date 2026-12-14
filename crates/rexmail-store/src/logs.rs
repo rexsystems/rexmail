@@ -115,6 +115,8 @@ pub struct LoggedDelivery<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginVia {
     Panel,
+    /// The panel, through the single sign-on provider.
+    Sso,
     App(Protocol),
 }
 
@@ -122,13 +124,16 @@ impl LoginVia {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Panel => "web",
+            Self::Sso => "sso",
             Self::App(p) => p.as_str(),
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        if s == "web" {
-            return Some(Self::Panel);
+        match s {
+            "web" => return Some(Self::Panel),
+            "sso" => return Some(Self::Sso),
+            _ => {}
         }
         Protocol::parse(s).map(Self::App)
     }

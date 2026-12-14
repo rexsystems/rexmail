@@ -12,11 +12,11 @@ use crate::{
 use axum::{
     Json,
     extract::State,
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use rexmail_auth::LoginResult;
-use rexmail_store::LoginVia;
+use rexmail_store::{AccountInfo, LoginVia};
 use serde::Deserialize;
 use serde_json::json;
 use std::{sync::Arc, time::Instant};
@@ -31,14 +31,16 @@ pub struct LoginBody {
     password: String,
 }
 
-/// Finishes a login: session cookie plus who signed in.
-fn signed_in(
+/// Finishes a login: starts the session and writes the logs. Returns the
+/// session cookie and who signed in.
+pub(crate) fn complete_login(
     ctx: &WebContext,
     account_id: i64,
     ip: std::net::IpAddr,
     headers: &HeaderMap,
     how: &str,
-) -> ApiResult<Response> {
+    via: LoginVia,
+) -> ApiResult<(HeaderValue, AccountInfo)> {
     let info = ctx
         .store
         .account_info(account_id)?
@@ -46,7 +48,7 @@ fn signed_in(
     if info.disabled {
         let store = &ctx.store;
         let why = "the account is turned off";
-        store.log_login(LoginVia::Panel, &info.address, false, why, &ip.to_string());
+        store.log_login(via, &info.address, false, why, &ip.to_string());
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "this account is turned off; ask an admin",
@@ -54,13 +56,26 @@ fn signed_in(
     }
     let cookie = start_session(ctx, account_id, ip, headers)?;
     ctx.store
-        .log_login(LoginVia::Panel, &info.address, true, how, &ip.to_string());
+        .log_login(via, &info.address, true, how, &ip.to_string());
     if let Err(e) = ctx
         .store
         .audit(&info.address, "login", how, &ip.to_string())
     {
         tracing::warn!("cannot write the audit log: {e}");
     }
+    Ok((cookie, info))
+}
+
+/// Finishes a login: session cookie plus who signed in.
+fn signed_in(
+    ctx: &WebContext,
+    account_id: i64,
+    ip: std::net::IpAddr,
+    headers: &HeaderMap,
+    how: &str,
+    via: LoginVia,
+) -> ApiResult<Response> {
+    let (cookie, info) = complete_login(ctx, account_id, ip, headers, how, via)?;
     let body = json!({ "status": "ok", "me": me_json(ctx, &info)? });
     Ok(([(header::SET_COOKIE, cookie)], Json(body)).into_response())
 }
@@ -91,7 +106,7 @@ pub async fn login(
         .ok_or_else(ApiError::unauthorized)?;
     let passkey = info.passkeys > 0 && ctx.webauthn.is_some();
     if !info.totp && !passkey {
-        return signed_in(&ctx, account.id, ip, &headers, "password");
+        return signed_in(&ctx, account.id, ip, &headers, "password", LoginVia::Panel);
     }
     let ticket = random_token();
     ctx.pending().tickets.insert(
@@ -100,6 +115,7 @@ pub async fn login(
             account_id: account.id,
             expires: Instant::now() + STEP_TIMEOUT,
             failures: 0,
+            sso: false,
         },
     );
     Ok(Json(json!({
@@ -127,11 +143,11 @@ pub async fn totp(
     if ctx.auth.is_blocked(ip) {
         return Err(ApiError::too_many());
     }
-    let account_id = ctx
+    let (account_id, sso) = ctx
         .pending()
         .tickets
         .get(&body.ticket)
-        .map(|t| t.account_id)
+        .map(|t| (t.account_id, t.sso))
         .ok_or_else(expired)?;
     let secret = ctx
         .store
@@ -145,7 +161,7 @@ pub async fn totp(
     if !ok {
         let address = ctx.store.account_address(account_id)?;
         ctx.auth
-            .panel_failure(ip, &address, "wrong authenticator code");
+            .failure_via(ip, via(sso), &address, "wrong authenticator code");
         let mut p = ctx.pending();
         if let Some(t) = p.tickets.get_mut(&body.ticket) {
             t.failures += 1;
@@ -159,13 +175,17 @@ pub async fn totp(
         ));
     }
     ctx.pending().tickets.remove(&body.ticket);
-    signed_in(
-        &ctx,
-        account_id,
-        ip,
-        &headers,
-        "password and authenticator app",
-    )
+    let how = if sso {
+        "single sign-on and authenticator app"
+    } else {
+        "password and authenticator app"
+    };
+    signed_in(&ctx, account_id, ip, &headers, how, via(sso))
+}
+
+/// Where a two-step sign-in started.
+fn via(sso: bool) -> LoginVia {
+    if sso { LoginVia::Sso } else { LoginVia::Panel }
 }
 
 fn expired() -> ApiError {
@@ -286,15 +306,16 @@ pub async fn passkey_finish(
     key.update_credential(&result);
     let data = serde_json::to_string(&key).map_err(ApiError::internal)?;
     ctx.store.update_passkey_data(stored.id, &data)?;
-    if let Some(ticket) = &body.ticket {
-        ctx.pending().tickets.remove(ticket);
-    }
-    let how = if body.ticket.is_some() {
-        "password and passkey"
-    } else {
-        "passkey"
+    let ticket = body
+        .ticket
+        .as_ref()
+        .and_then(|t| ctx.pending().tickets.remove(t));
+    let (how, via) = match ticket {
+        Some(t) if t.sso => ("single sign-on and passkey", LoginVia::Sso),
+        Some(_) => ("password and passkey", LoginVia::Panel),
+        None => ("passkey", LoginVia::Panel),
     };
-    signed_in(&ctx, stored.account_id, ip, &headers, how)
+    signed_in(&ctx, stored.account_id, ip, &headers, how, via)
 }
 
 pub async fn logout(State(ctx): State<Arc<WebContext>>, headers: HeaderMap) -> ApiResult<Response> {

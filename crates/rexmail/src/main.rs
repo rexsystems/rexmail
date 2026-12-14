@@ -543,6 +543,18 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         web.backup = Some(backup.clone());
         web.logs = config.logs.clone();
         web.monitor = monitor.clone();
+        if let Some(o) = &config.web.oidc {
+            let secret = o
+                .client_secret()
+                .context("cannot read web.oidc.client_secret_file")?;
+            if secret.is_none() {
+                bail!(
+                    "web.oidc needs a client secret: set client_secret_file or REXMAIL_OIDC_CLIENT_SECRET"
+                );
+            }
+            info!("single sign-on through {}", o.issuer);
+            web.oidc = Some(Arc::new(rexmail_web::oidc::Oidc::new(o.clone(), secret)));
+        }
         let app = rexmail_web::router(Arc::new(web));
         let acceptor = rexmail_web::https_config(rexmail_acme::HttpsCerts {
             live: live.clone(),

@@ -1,6 +1,6 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftIcon, KeyRoundIcon, LoaderCircleIcon } from "lucide-react";
-import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeftIcon, KeyRoundIcon, LoaderCircleIcon, LogInIcon } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { Logo } from "@/components/logo";
@@ -12,7 +12,49 @@ import { Separator } from "@/components/ui/separator";
 import { api, type LoginResult, type Me } from "@/lib/api";
 import { passkeyError, passkeysSupported, signInWithPasskey } from "@/lib/webauthn";
 
-type Step = { kind: "password" } | { kind: "second"; ticket: string; totp: boolean; passkey: boolean };
+type Step =
+  | { kind: "password" }
+  | { kind: "second"; ticket: string; totp: boolean; passkey: boolean; sso?: boolean };
+
+/** What the server means by each single sign-on error code. */
+const ssoErrors: Record<string, string> = {
+  expired: "This sign-in took too long or was started in another window. Try again.",
+  refused: "Your sign-in provider didn't sign you in.",
+  token: "Your sign-in provider's answer couldn't be checked. Try again, or ask an admin.",
+  "no-account": "There's no account here for the address your sign-in provider gave.",
+  disabled: "This account is turned off; ask an admin.",
+  unverified: "Your sign-in provider hasn't confirmed your mail address.",
+  domain: "Your address's domain can't use single sign-on here.",
+  "no-email": "Your sign-in provider didn't share your mail address.",
+  "needs-2fa":
+    "Single sign-on here also needs an authenticator app or passkey on your account. Sign in with your password and set one up first.",
+  blocked: "Too many failed attempts from your address; try again in a few minutes.",
+  provider: "Your sign-in provider can't be reached right now. Try again later.",
+  busy: "Too many sign-ins at once; try again in a minute.",
+  off: "Single sign-on isn't set up on this server.",
+  failed: "Something went wrong; try again.",
+};
+
+/** Reads what the single sign-on callback left in the address: an error,
+ * or a ticket for the account's own second step. */
+function readSsoHash(): { error?: string; step?: Step } {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const error = params.get("sso-error");
+  if (error) return { error: ssoErrors[error] ?? ssoErrors.failed };
+  const ticket = params.get("sso-ticket");
+  if (ticket) {
+    return {
+      step: {
+        kind: "second",
+        ticket,
+        totp: params.get("totp") === "1",
+        passkey: params.get("passkey") === "1",
+        sso: true,
+      },
+    };
+  }
+  return {};
+}
 
 export function LoginPage() {
   const client = useQueryClient();
@@ -23,6 +65,21 @@ export function LoginPage() {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const sso = useQuery({
+    queryKey: ["sso"],
+    queryFn: () => api.get<{ enabled: boolean; label?: string }>("/auth/sso"),
+    staleTime: Infinity,
+  });
+
+  useEffect(() => {
+    const { error, step } = readSsoHash();
+    if (error) setError(error);
+    if (step) setStep(step);
+    if (error || step) {
+      // The ticket shouldn't stay in the address or the history.
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []);
 
   function signedIn(me: Me) {
     client.setQueryData(["me"], me);
@@ -126,19 +183,30 @@ export function LoginPage() {
                     Continue
                   </Button>
                 </form>
-                {passkeysSupported() && (
-                  <>
-                    <div className="my-6 flex items-center gap-3 text-xs text-muted-foreground">
-                      <Separator className="flex-1" />
-                      or
-                      <Separator className="flex-1" />
-                    </div>
+                {(passkeysSupported() || sso.data?.enabled) && (
+                  <div className="my-6 flex items-center gap-3 text-xs text-muted-foreground">
+                    <Separator className="flex-1" />
+                    or
+                    <Separator className="flex-1" />
+                  </div>
+                )}
+                <div className="space-y-3">
+                  {sso.data?.enabled && (
+                    <Button variant="outline" className="w-full" asChild>
+                      {/* A plain link: the browser goes to the provider and back. */}
+                      <a href="/api/auth/sso/start">
+                        <LogInIcon />
+                        Sign in with {sso.data.label}
+                      </a>
+                    </Button>
+                  )}
+                  {passkeysSupported() && (
                     <Button variant="outline" className="w-full" disabled={busy} onClick={() => usePasskey()}>
                       <KeyRoundIcon />
                       Sign in with a passkey
                     </Button>
-                  </>
-                )}
+                  )}
+                </div>
               </>
             ) : (
               <>
@@ -152,7 +220,7 @@ export function LoginPage() {
                   }}
                 >
                   <ArrowLeftIcon className="size-4" />
-                  {address}
+                  {step.sso ? "Single sign-on" : address}
                 </button>
                 <h1 className="text-2xl font-semibold tracking-tight">Confirm it's you</h1>
                 <p className="mt-1.5 text-sm text-muted-foreground">

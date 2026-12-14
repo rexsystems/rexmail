@@ -38,7 +38,8 @@ pub fn matching_step(secret: &[u8], code: &str, now: u64) -> Option<u64> {
         .find(|s| constant_eq(t.generate(s * STEP).to_string().as_bytes(), code.as_bytes()))
 }
 
-fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+/// Compares two secrets in time that only depends on their length.
+pub(crate) fn constant_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 

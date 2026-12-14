@@ -302,9 +302,15 @@ impl Authenticator {
     /// Counts a failed panel sign-in toward the per-IP limit and writes it
     /// to the log. `user` may be empty when nobody knows who it was.
     pub fn panel_failure(&self, ip: IpAddr, user: &str, why: &str) {
+        self.failure_via(ip, LoginVia::Panel, user, why);
+    }
+
+    /// `panel_failure` for a sign-in that came another way, like single
+    /// sign-on.
+    pub fn failure_via(&self, ip: IpAddr, via: LoginVia, user: &str, why: &str) {
         let why = self.count_failure(ip, why);
         self.store
-            .log_login(LoginVia::Panel, user, false, &why, &ip.to_string());
+            .log_login(via, user, false, &why, &ip.to_string());
     }
 
     /// Counts a failure and returns what to write in the log about it.

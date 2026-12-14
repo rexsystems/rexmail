@@ -169,6 +169,46 @@ async fn target(url: &str, private_ok: bool) -> Result<Target, String> {
     Ok(Target { url, pin })
 }
 
+/// A client for one address, under the same rules as webhooks: without
+/// `private_ok` only https:// and public addresses, the name pinned to
+/// the addresses that were checked, no redirects and no proxy. Other
+/// outgoing requests the server makes for people (like single sign-on)
+/// use it too.
+pub async fn safe_client(
+    url: &str,
+    private_ok: bool,
+    timeout: Duration,
+    user_agent: &str,
+) -> Result<(reqwest::Client, reqwest::Url), String> {
+    let t = target(url, private_ok).await?;
+    let mut b = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .connect_timeout(LOOKUP_TIMEOUT)
+        .no_proxy()
+        .user_agent(user_agent);
+    if let Some((name, addrs)) = &t.pin {
+        b = b.resolve_to_addrs(name, addrs);
+    }
+    let client = b.build().map_err(|e| format!("can't make a client: {e}"))?;
+    Ok((client, t.url))
+}
+
+/// Reads an answer's body, refusing one longer than `max` bytes.
+pub async fn read_limited(mut res: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
+    if res.content_length().is_some_and(|n| n > max as u64) {
+        return Err("the answer is too large".into());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| format!("failed: {e}"))? {
+        if body.len() + chunk.len() > max {
+            return Err("the answer is too large".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// Checks that a webhook's address can be used by its owner, for the
 /// panel to say so before saving it.
 pub async fn check_url(url: &str, private_ok: bool) -> Result<(), String> {
@@ -185,19 +225,15 @@ pub async fn post(
     body: &str,
     private_ok: bool,
 ) -> Result<String, String> {
-    let t = target(url, private_ok).await?;
-    let mut b = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(TIMEOUT)
-        .connect_timeout(LOOKUP_TIMEOUT)
-        .no_proxy()
-        .user_agent(concat!("rexmail-webhooks/", env!("CARGO_PKG_VERSION")));
-    if let Some((name, addrs)) = &t.pin {
-        b = b.resolve_to_addrs(name, addrs);
-    }
-    let client = b.build().map_err(|e| format!("can't make a client: {e}"))?;
+    let (client, url) = safe_client(
+        url,
+        private_ok,
+        TIMEOUT,
+        concat!("rexmail-webhooks/", env!("CARGO_PKG_VERSION")),
+    )
+    .await?;
     let res = client
-        .post(t.url)
+        .post(url)
         .header("content-type", "application/json")
         .header("x-rexmail-event", event)
         .header("x-rexmail-delivery", delivery)

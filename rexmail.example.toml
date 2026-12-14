@@ -28,6 +28,16 @@ http = "0.0.0.0:80"          # only sends browsers on to https
 # trusted_proxies = ["127.0.0.1"]
 # client_ip_header = "x-forwarded-for"
 
+# Sign in to the panel through an OpenID Connect provider. Off unless this
+# section is there; see "Single sign-on" in the README.
+# [web.oidc]
+# issuer = "https://id.example.com/realms/main"
+# client_id = "rexmail"
+# client_secret_file = "/etc/rexmail/oidc-secret"
+# button_label = "Example ID"
+# allowed_domains = ["example.com"]
+# require_local_2fa = false
+
 [tls]
 # Certificates from Let's Encrypt, renewed by themselves. Turn this on with
 # `rexmail setup`, which shows you Let's Encrypt's terms to agree to first.

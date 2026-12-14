@@ -48,6 +48,7 @@ const periods: Record<string, number> = { hour: 3600, day: 86400, week: 7 * 8640
 
 const protocols: Record<string, string> = {
   web: "Web panel",
+  sso: "Single sign-on",
   imap: "IMAP",
   smtp: "SMTP",
   jmap: "JMAP",

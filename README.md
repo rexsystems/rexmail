@@ -35,6 +35,7 @@ options. rexmail aims for:
 | SPF / DKIM / DMARC | ✅ DKIM signing (RSA-2048 and Ed25519 per domain), DNS records shown by `domain add` / `domain dns`; ✅ SPF, DKIM, DMARC, ARC and reverse DNS checked on incoming mail, results in an `Authentication-Results` header (forged ones with our name removed), mail refused when the sender's domain publishes DMARC `p=reject` (switch: `[filter] honor_dmarc_reject`) |
 | Mail app setup | ✅ Thunderbird autoconfig, Outlook autodiscover and an Apple profile for iPhone, iPad and Mac (mail, calendars, contacts; from the panel, never with the password in it); SRV records for IMAP, sending, ManageSieve, JMAP, CalDAV, CardDAV and autodiscover set by the wizard and checked in the panel |
 | Web panel (443) | ✅ HTTPS on the same certificate: overview, domains with live DNS status, accounts, aliases, activity log; sign-in with password plus authenticator app or passkey, or a passkey alone; built with React and shadcn/ui and embedded in the binary |
+| Single sign-on | ✅ Optional sign-in to the panel through an OpenID Connect provider (Keycloak, Authentik, Google, Entra ID…): authorization code with PKCE, ID tokens checked against the provider's keys (RS256, PS256, ES256 and others), matched to existing accounts by their address, optionally limited to some domains; off unless `[web.oidc]` is set ([details](#single-sign-on)) |
 | App passwords | ✅ One per mail app, limited to IMAP, SMTP, JMAP or calendars; required for mail apps once two-step sign-in is on |
 | Webmail | ✅ In the same panel: folders, search, read with safe HTML and blocked tracking pictures, attachments, write, reply, reply all, forward with attachments, drafts, send later at a chosen time (with a list to send now, edit or cancel), snooze until later today, tomorrow, the weekend, next week or any time (mail waits in a Snoozed folder that mail apps see too, and comes back unread at the top; moving it out by hand calls the snooze off), folders shared with other people (read only, read and mark, or read and organize), move, archive, junk, delete, flags, keyboard shortcuts, phone layout |
 | JMAP (RFC 8620, 8621) | ✅ Session, folders, query and get with back references, search with snippets, flags, moves, drafts, upload and download, import, sending with identities, delayed sending (`FUTURERELEASE` with `sendAt`, cancel by `undoStatus`), `/changes` for every write (IMAP, SMTP, webmail or JMAP), push over EventSource; folders others share show as their accounts, with the rights they were shared with; works with app passwords |
@@ -129,6 +130,43 @@ client_ip_header = "cf-connecting-ip"   # default: x-forwarded-for
 The header is believed only on connections from those addresses. List only
 proxies that set it themselves. The mail ports can't go through an HTTP
 proxy.
+
+## Single sign-on
+
+The panel can let people sign in through an OpenID Connect provider. Make a
+confidential client there with the redirect address
+`https://mail.example.com/api/auth/sso/callback` (the panel's public address
+followed by `/api/auth/sso/callback`), then:
+
+```toml
+[web.oidc]
+issuer = "https://id.example.com/realms/main"
+client_id = "rexmail"
+client_secret_file = "/data/oidc-secret"  # or REXMAIL_OIDC_CLIENT_SECRET
+button_label = "Example ID"               # "Sign in with Example ID"
+# scopes = "openid email profile"
+# allowed_domains = ["example.com"]       # empty: every account here
+# email_claim = "email"
+# require_verified_email = true
+# allow_private_issuer = false            # true for a provider on your own network
+# auto_create = false                     # true makes accounts in allowed_domains
+# require_local_2fa = false
+```
+
+The address in the provider's ID token must be the main address of an
+account here that isn't turned off; aliases don't count. With
+`auto_create = true`, a verified address in one of `allowed_domains` that has
+no account yet gets one, with a password nobody knows.
+
+A sign-in through the provider counts as a full sign-in: the provider is
+trusted to run its own second step, so the account's authenticator app or
+passkey isn't asked for. With `require_local_2fa = true` it is asked for
+after the provider, and accounts without one can't use single sign-on until
+they set one up with their password. Passwords keep working either way, and
+mail apps still need app passwords once an account has a second step.
+
+Sign-ins through the provider show in the sign-in log as "Single sign-on",
+and failed ones count toward the same per-IP limit as wrong passwords.
 
 ## Monitoring
 

@@ -346,6 +346,124 @@ pub struct WebConfig {
     /// `x-forwarded-for`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_ip_header: Option<String>,
+    /// Single sign-on to the panel with OpenID Connect. Off unless the
+    /// section is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oidc: Option<OidcConfig>,
+}
+
+/// Signing in to the panel through an OpenID Connect provider, such as
+/// Keycloak, Authentik or Google. The provider's email claim is matched
+/// to an account here; nobody gets in who doesn't already have one,
+/// unless `auto_create` is on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcConfig {
+    /// The provider's issuer, like `https://id.example.com/realms/main`.
+    /// Its settings are read from `<issuer>/.well-known/openid-configuration`.
+    pub issuer: String,
+    pub client_id: String,
+    /// A file with the client secret. Without one, the secret is taken
+    /// from the `REXMAIL_OIDC_CLIENT_SECRET` environment variable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret_file: Option<PathBuf>,
+    /// What the login page's button says after "Sign in with".
+    #[serde(default = "default_oidc_label")]
+    pub button_label: String,
+    #[serde(default = "default_oidc_scopes")]
+    pub scopes: String,
+    /// Only addresses in these domains may sign in this way. Empty: any
+    /// account here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_domains: Vec<String>,
+    /// The ID token claim that holds the mail address.
+    #[serde(default = "default_oidc_email_claim")]
+    pub email_claim: String,
+    /// Refuse addresses the provider hasn't checked (`email_verified`).
+    #[serde(default = "yes")]
+    pub require_verified_email: bool,
+    /// Let the issuer be on this machine or the local network, and use
+    /// plain http://. Off: every address its name points to must be
+    /// public.
+    #[serde(default)]
+    pub allow_private_issuer: bool,
+    /// Make an account for a verified address in `allowed_domains` that
+    /// has none yet. Off: only existing accounts can sign in.
+    #[serde(default)]
+    pub auto_create: bool,
+    /// Also ask for the account's own authenticator code or passkey after
+    /// the provider. Off: the provider's sign-in is a full sign-in, as the
+    /// provider is trusted to run its own second factor.
+    #[serde(default)]
+    pub require_local_2fa: bool,
+}
+
+fn default_oidc_label() -> String {
+    "single sign-on".into()
+}
+fn default_oidc_scopes() -> String {
+    "openid email profile".into()
+}
+fn default_oidc_email_claim() -> String {
+    "email".into()
+}
+
+impl OidcConfig {
+    /// Checks the settings that can be checked without the provider.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let bad = |m: &str| Err(ConfigError::Invalid(format!("web.oidc: {m}")));
+        let i = self.issuer.trim();
+        let http_ok = self.allow_private_issuer && i.starts_with("http://");
+        if !(i.starts_with("https://") || http_ok) || i.len() > 500 || i.contains(['?', '#']) {
+            return bad(
+                "issuer must be an https:// address (http:// only with allow_private_issuer)",
+            );
+        }
+        if self.client_id.trim().is_empty() || self.client_id.len() > 500 {
+            return bad("client_id must be set");
+        }
+        if !self.scopes.split_whitespace().any(|s| s == "openid") {
+            return bad("scopes must include openid");
+        }
+        if self
+            .scopes
+            .chars()
+            .any(|c| c.is_control() || c == '"' || c == '\\')
+        {
+            return bad("scopes has characters that can't be in a scope");
+        }
+        if self.email_claim.trim().is_empty() {
+            return bad("email_claim must be set");
+        }
+        let label = self.button_label.trim();
+        if label.is_empty() || label.chars().count() > 60 {
+            return bad("button_label must be 1 to 60 characters");
+        }
+        if self
+            .allowed_domains
+            .iter()
+            .any(|d| d.is_empty() || d.contains(['@', ' ', '/']))
+        {
+            return bad("allowed_domains must be plain domain names");
+        }
+        if self.auto_create && self.allowed_domains.is_empty() {
+            return bad(
+                "auto_create needs allowed_domains, so not everyone at the provider gets an account",
+            );
+        }
+        Ok(())
+    }
+
+    /// The client secret, from its file or the environment. `None` when
+    /// neither has one.
+    pub fn client_secret(&self) -> std::io::Result<Option<String>> {
+        let secret = match &self.client_secret_file {
+            Some(path) => std::fs::read_to_string(path)?,
+            None => std::env::var("REXMAIL_OIDC_CLIENT_SECRET").unwrap_or_default(),
+        };
+        let secret = secret.trim();
+        Ok((!secret.is_empty()).then(|| secret.to_owned()))
+    }
 }
 
 /// Reads networks (`10.0.0.0/24`) and single addresses (`10.0.0.1`).
@@ -513,6 +631,9 @@ impl Config {
             return Err(ConfigError::Invalid(
                 "web.client_ip_header must be a header name like x-forwarded-for".into(),
             ));
+        }
+        if let Some(o) = &self.web.oidc {
+            o.validate()?;
         }
         if self.limits.max_message_size < 1024 {
             return Err(ConfigError::Invalid(
@@ -684,6 +805,42 @@ mod tests {
             let text = format!("{base}[web]\npublic_url = \"{bad}\"\n");
             assert!(Config::from_toml(&text).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn oidc_settings() {
+        let base = "[server]\nhostname = \"mail.x.org\"\n";
+        assert!(Config::from_toml(base).unwrap().web.oidc.is_none());
+        let on = format!(
+            "{base}[web.oidc]\nissuer = \"https://id.x.org/realms/x\"\nclient_id = \"rexmail\"\n"
+        );
+        let cfg = Config::from_toml(&on).unwrap();
+        let o = cfg.web.oidc.as_ref().unwrap();
+        assert_eq!(o.scopes, "openid email profile");
+        assert_eq!(o.email_claim, "email");
+        assert!(o.require_verified_email);
+        assert!(!o.allow_private_issuer && !o.auto_create && !o.require_local_2fa);
+        assert!(
+            Config::from_toml(&cfg.to_toml())
+                .unwrap()
+                .web
+                .oidc
+                .is_some()
+        );
+        for bad in [
+            "issuer = \"http://id.x.org\"\nclient_id = \"a\"",
+            "issuer = \"https://id.x.org\"\nclient_id = \"\"",
+            "issuer = \"https://id.x.org\"\nclient_id = \"a\"\nscopes = \"email\"",
+            "issuer = \"https://id.x.org\"\nclient_id = \"a\"\nauto_create = true",
+            "issuer = \"https://id.x.org\"\nclient_id = \"a\"\ntypo = 1",
+        ] {
+            let text = format!("{base}[web.oidc]\n{bad}\n");
+            assert!(Config::from_toml(&text).is_err(), "{bad}");
+        }
+        let private = format!(
+            "{base}[web.oidc]\nissuer = \"http://10.0.0.5:8080\"\nclient_id = \"a\"\nallow_private_issuer = true\n"
+        );
+        assert!(Config::from_toml(&private).is_ok());
     }
 
     #[test]

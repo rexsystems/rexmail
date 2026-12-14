@@ -14,6 +14,9 @@
 //! - A second factor (authenticator app or passkey) is asked for after the
 //!   password; a passkey alone can also sign in, because it already proves
 //!   both possession and the user's PIN or fingerprint.
+//! - Single sign-on (OpenID Connect, off unless set up) counts as a full
+//!   sign-in, as the provider runs its own second factor; `require_local_2fa`
+//!   asks for the account's own one on top. See `oidc`.
 //! - Pages get a strict Content-Security-Policy, no framing, HSTS and no
 //!   referrer.
 
@@ -33,6 +36,7 @@ mod logs;
 mod mail;
 mod me;
 mod monitor;
+pub mod oidc;
 mod resources;
 mod rules;
 mod search;
@@ -98,6 +102,8 @@ pub struct WebContext {
     pub logs: rexmail_config::LogsConfig,
     /// Health and metrics.
     pub monitor: Arc<Monitor>,
+    /// Single sign-on with OpenID Connect, when it is set up.
+    pub oidc: Option<Arc<oidc::Oidc>>,
 }
 
 /// Short-lived state between two steps of a login or a setup.
@@ -117,6 +123,8 @@ struct Ticket {
     account_id: i64,
     expires: Instant,
     failures: u32,
+    /// The first step was single sign-on, not a password.
+    sso: bool,
 }
 
 enum PasskeyLogin {
@@ -173,6 +181,7 @@ impl WebContext {
             sync: None,
             backup: None,
             logs: rexmail_config::LogsConfig::default(),
+            oidc: None,
         }
     }
 
@@ -231,6 +240,9 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/auth/passkey/start", post(auth::passkey_start))
         .route("/auth/passkey/finish", post(auth::passkey_finish))
         .route("/auth/logout", post(auth::logout))
+        .route("/auth/sso", get(oidc::info))
+        .route("/auth/sso/start", get(oidc::start))
+        .route("/auth/sso/callback", get(oidc::callback))
         .route("/me", get(me::get_me))
         .route("/me/password", post(me::change_password))
         .route("/me/apple-profile", get(autoconfig::apple_profile))
