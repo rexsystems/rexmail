@@ -784,7 +784,40 @@ fn render(meta: &rexmail_store::MessageMeta, raw: &[u8]) -> Value {
     v["blocked_images"] = json!(blocked);
     v["attachments"] = Value::Array(attachments);
     v["unsubscribe"] = json!(unsubscribe);
+    v["openpgp"] = json!(openpgp_kind(&msg, text.as_deref()));
     v
+}
+
+/// Whether a message is OpenPGP-encrypted or signed (RFC 3156, or the
+/// older inline form), for the webmail to say so. It never decrypts.
+fn openpgp_kind(msg: &mail_parser::MessageRef<'_>, text: Option<&str>) -> Option<&'static str> {
+    if let Some(ct) = msg.content_type()
+        && ct.ctype().eq_ignore_ascii_case("multipart")
+    {
+        let protocol = ct.attribute("protocol").unwrap_or_default();
+        match ct
+            .subtype()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "encrypted" if protocol.eq_ignore_ascii_case("application/pgp-encrypted") => {
+                return Some("encrypted");
+            }
+            "signed" if protocol.eq_ignore_ascii_case("application/pgp-signature") => {
+                return Some("signed");
+            }
+            _ => {}
+        }
+    }
+    let text = text.unwrap_or_default();
+    if text.contains("-----BEGIN PGP MESSAGE-----") {
+        Some("encrypted")
+    } else if text.contains("-----BEGIN PGP SIGNED MESSAGE-----") {
+        Some("signed")
+    } else {
+        None
+    }
 }
 
 /// Types a browser could run or show as a page; these are always sent as
@@ -1784,6 +1817,34 @@ pub async fn api_send(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openpgp_mail_is_spotted() {
+        let kind = |raw: &str| {
+            let p = MessageParser::default().parse(raw.as_bytes()).unwrap();
+            let msg = p.root();
+            let text = msg.body_text(0).map(|t| t.into_owned());
+            openpgp_kind(&msg, text.as_deref())
+        };
+        let encrypted = "From: a@x.org\r\nContent-Type: multipart/encrypted; \
+            protocol=\"application/pgp-encrypted\"; boundary=b\r\n\r\n--b\r\n\
+            Content-Type: application/pgp-encrypted\r\n\r\nVersion: 1\r\n--b\r\n\
+            Content-Type: application/octet-stream\r\n\r\n-----BEGIN PGP MESSAGE-----\r\n\
+            x\r\n-----END PGP MESSAGE-----\r\n--b--\r\n";
+        assert_eq!(kind(encrypted), Some("encrypted"));
+        let signed = "From: a@x.org\r\nContent-Type: multipart/signed; micalg=pgp-sha256; \
+            protocol=\"application/pgp-signature\"; boundary=b\r\n\r\n--b\r\n\
+            Content-Type: text/plain\r\n\r\nhello\r\n--b\r\n\
+            Content-Type: application/pgp-signature\r\n\r\nsig\r\n--b--\r\n";
+        assert_eq!(kind(signed), Some("signed"));
+        let inline = "From: a@x.org\r\n\r\n-----BEGIN PGP MESSAGE-----\r\nx\r\n";
+        assert_eq!(kind(inline), Some("encrypted"));
+        assert_eq!(kind("From: a@x.org\r\n\r\nhello\r\n"), None);
+        // S/MIME is something else.
+        let smime = "From: a@x.org\r\nContent-Type: multipart/signed; \
+            protocol=\"application/pkcs7-signature\"; boundary=b\r\n\r\n--b--\r\n";
+        assert_eq!(kind(smime), None);
+    }
 
     #[test]
     fn html_is_cleaned_and_remote_images_blocked() {

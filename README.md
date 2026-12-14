@@ -47,6 +47,7 @@ options. rexmail aims for:
 | HTTP send API | ✅ `POST /api/v1/send` with a key: the message's parts or a raw message, from the key owner's own addresses, Bcc removed, `send_at` to send later |
 | Webhooks | ✅ New mail posted as JSON to up to five HTTPS addresses per person: sender, recipients, subject, text and HTML (optional), attachment list; also, if chosen, each delivery, deferral and bounce of mail the person sent, with the remote server and its reply; signed with HMAC-SHA256, tried again for about a day, a test button in the panel; only admins' webhooks may reach private addresses ([details](docs/API.md#webhooks-for-new-mail)) |
 | Notifications and app | ✅ Web Push to each browser and phone a person turns it on in (up to ten): sender and subject of new mail in INBOX (never Junk or quarantine), or just "New mail" if they'd rather; encrypted for the device (RFC 8291) and signed with the server's own VAPID key (RFC 8292), made on first use; a click opens the message; push services must be public `https://` addresses. The webmail installs as an app on phones and computers ([details](docs/API.md#notifications)) |
+| OpenPGP keys | ✅ Each person can publish their public key under Encryption keys (signatures checked, cut down to their own addresses), served by the Web Key Directory (direct and advanced methods) and, when they ask, added to the mail they send as an Autocrypt header; the webmail says when a message is encrypted or signed, and never decrypts ([details](#openpgp-keys)) |
 | Relay hosts | ✅ Per domain or for the whole server, always over TLS with a checked certificate, with or without a login |
 | Addresses | ✅ Aliases, a catch-all per domain, tagged addresses (`name+tag@`), alias domains, sending as other addresses, temporary addresses that expire, BCC maps, recipient maps and a footer per domain; each one is off until an admin sets it |
 | Spam filter | ✅ Built in: rules on the sender checks, headers, links and attachments, a Bayes filter that learns from what people move to Junk and what they read, optional DNS blocklists (none by default), `X-Spam-Status` headers; very spammy mail refused during SMTP unless the recipient allows the sender, optional greylisting (off by default; `[filter.greylist] enabled = true`) that skips forwarding hosts and allowed senders, optional virus scanning of every message taken over SMTP or sent from the webmail, JMAP and the API through a ClamAV daemon (off by default; `[filter.antivirus] enabled = true`, over TCP or a Unix socket; a message with a virus is refused, and if clamd is down mail waits or goes through unscanned, as you choose) |
@@ -170,6 +171,32 @@ mail apps still need app passwords once an account has a second step.
 
 Sign-ins through the provider show in the sign-in log as "Single sign-on",
 and failed ones count toward the same per-IP limit as wrong passwords.
+
+## OpenPGP keys
+
+Under Encryption keys in the panel, each person can publish their OpenPGP
+public key (pasted or as a file, 64 KB at most). It must have a user ID,
+signed by the key itself, with one of their own addresses here (their main
+address or an alias). What is published keeps only those user IDs with their
+self-signatures and the subkeys bound to the key: other user IDs, photos and
+signatures by other people are left out. Revoked and expired keys are
+refused, and so are private keys. Version 4 keys with an RSA, ECDSA (P-256,
+P-384, P-521) or Ed25519 primary key are taken, which is what current
+OpenPGP apps make; version 6 keys aren't yet.
+
+Mail apps find the key through the Web Key Directory:
+
+- the advanced method, `https://openpgpkey.example.com/.well-known/openpgpkey/example.com/hu/…`,
+  needs `openpgpkey.example.com` to point at the panel's host (a CNAME) and
+  a certificate that covers that name. The automatic certificate only covers
+  the server's host name, so use your own certificate or a proxy for it.
+- the direct method, `https://example.com/.well-known/openpgpkey/hu/…`, works
+  when `example.com` itself is served by rexmail or a proxy in front of it.
+
+With "Add my key to mail I send" on, messages sent from one of the key's
+addresses (webmail, mail apps over SMTP, JMAP and the HTTP API) get an
+`Autocrypt: addr=…; keydata=…` header before they are DKIM-signed. It has no
+`prefer-encrypt` attribute, which Autocrypt reads as no preference.
 
 ## Monitoring
 

@@ -38,6 +38,7 @@ import { TlsPage } from "@/pages/tls";
 import { TemporaryAddressesPage } from "@/pages/temporary-addresses";
 import { NotificationsPage } from "@/pages/notifications";
 import { WebhooksPage } from "@/pages/webhooks";
+import { EncryptionKeysPage } from "@/pages/encryption-keys";
 import { SearchPage } from "@/pages/search";
 import { SecurityPage } from "@/pages/security";
 import { QuarantinePage, SpamAdminPage, SpamPage } from "@/pages/spam";
@@ -135,6 +136,7 @@ export function App() {
         />
         <Route path="webhooks" element={<WebhooksPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
+        <Route path="encryption-keys" element={<EncryptionKeysPage />} />
         <Route path="spam" element={<SpamPage />} />
         <Route path="quarantine" element={<QuarantinePage />} />
         <Route path="*" element={<Navigate to={home} replace />} />

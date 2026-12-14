@@ -276,6 +276,12 @@ export function DomainDnsPage() {
         </ul>
       )}
       <BimiSection domain={name} />
+      <p className="mt-6 max-w-prose text-sm text-muted-foreground">
+        Optional, for OpenPGP keys people publish under Encryption keys: mail apps look them up in the Web Key Directory
+        at <span className="font-mono text-xs">openpgpkey.{name}</span>. Point that name at this server (a CNAME to{" "}
+        <span className="font-mono text-xs">{window.location.hostname}</span>) and make sure the server's certificate
+        covers it.
+      </p>
     </>
   );
 }

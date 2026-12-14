@@ -37,6 +37,7 @@ import {
   UsersIcon,
   WaypointsIcon,
   WebhookIcon,
+  FileKeyIcon,
   KeyRoundIcon,
   ShieldBanIcon,
   ShieldXIcon,
@@ -531,6 +532,10 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
         <NavLink to="/webhooks" onClick={onNavigate} className={linkClass}>
           <WebhookIcon className="size-4 opacity-70" />
           Webhooks
+        </NavLink>
+        <NavLink to="/encryption-keys" onClick={onNavigate} className={linkClass}>
+          <FileKeyIcon className="size-4 opacity-70" />
+          Encryption keys
         </NavLink>
         <NavLink to="/spam" end onClick={onNavigate} className={linkClass}>
           <ShieldBanIcon className="size-4 opacity-70" />

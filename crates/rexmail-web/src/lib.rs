@@ -39,6 +39,8 @@ mod mail;
 mod me;
 mod monitor;
 pub mod oidc;
+pub mod openpgp;
+mod pgpkey;
 mod push;
 mod resources;
 mod rules;
@@ -315,6 +317,14 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/me/push/settings", put(push::set_settings))
         .route("/me/push/test", post(push::test))
         .route("/me/push/{id}", delete(push::remove))
+        .route(
+            "/me/openpgp",
+            get(openpgp::get_mine)
+                .put(openpgp::upload)
+                .patch(openpgp::set_settings)
+                .delete(openpgp::remove)
+                .layer(DefaultBodyLimit::max(256 * 1024)),
+        )
         .route("/me/spam", get(spam::get_spam).put(spam::set_spam))
         .route("/me/spam/notify", put(spam::set_notify))
         .route("/me/spam/lists", post(spam::add_list))
@@ -497,6 +507,7 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/.well-known/bimi/{file}", get(bimi::logo))
         .merge(jmap::routes())
         .merge(autoconfig::routes())
+        .merge(openpgp::routes())
         .fallback(dav::fallback)
         .with_state(ctx);
     // CalDAV and CardDAV: /dav/… and the two well-known addresses.

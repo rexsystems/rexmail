@@ -22,6 +22,7 @@ use tokio::sync::Notify;
 use tracing::{info, warn};
 
 mod addressing;
+pub mod autocrypt;
 mod booking;
 pub mod dmarc_reports;
 mod later;
@@ -304,6 +305,15 @@ impl Delivery {
             }
         }
         let mut added = String::new();
+        // The sender's OpenPGP key, when they asked for it to go with their
+        // mail and it is published for this From address.
+        if let [from] = &facts.from[..]
+            && !autocrypt::has_field(&message, "autocrypt")
+            && let Some(key) = st.autocrypt_key(account_id, from)?
+            && key.len() <= autocrypt::MAX_KEY
+        {
+            added.push_str(&autocrypt::header(&from.to_lowercase(), &key));
+        }
         if !facts.has_date {
             added.push_str(&format!("Date: {}\r\n", rfc5322(now())));
         }
@@ -1007,6 +1017,60 @@ mod tests {
             .unwrap();
         assert_eq!((r.local, r.queued), (0, 1));
         assert_eq!(dl.store.queue_len().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_senders_key_goes_with_their_mail_when_asked() {
+        let (_d, dl, a, _) = setup();
+        let st = &dl.store;
+        st.add_alias("info@example.com", "alice@example.com")
+            .unwrap();
+        st.set_openpgp_key(&rexmail_store::OpenPgpKey {
+            account_id: a,
+            fingerprint: "AB".repeat(20),
+            key: vec![0x98, 1, 2, 3],
+            user_ids: vec!["Alice <alice@example.com>".into()],
+            algorithm: "Ed25519".into(),
+            created_at: 1,
+            expires_at: None,
+            uploaded_at: 0,
+            stripped: false,
+            autocrypt: false,
+            addresses: vec!["alice@example.com".into()],
+        })
+        .unwrap();
+        let sent = |from: &str| {
+            let dl = dl.clone();
+            let m = msg(from);
+            async move {
+                dl.submit(a, vec!["x@remote.example".into()], m, "HTTPSA", false)
+                    .await
+                    .unwrap();
+                let item = dl.store.due(10).unwrap().pop().unwrap();
+                let m = String::from_utf8(dl.store.read_blob(&item.blob).unwrap()).unwrap();
+                dl.store.dequeue(item.id).unwrap();
+                m
+            }
+        };
+        // Not until the person turns it on.
+        assert!(!sent("alice@example.com").await.contains("Autocrypt:"));
+        st.set_openpgp_autocrypt(a, true).unwrap();
+        let m = sent("Alice@Example.com").await;
+        let want = autocrypt::header("alice@example.com", &[0x98, 1, 2, 3]);
+        assert!(m.contains(&want), "{m}");
+        // Before the DKIM signature is made, so it is in the signed copy.
+        assert!(m.find("DKIM-Signature").unwrap() < m.find("Autocrypt:").unwrap());
+        // Only for the key's own addresses.
+        assert!(!sent("info@example.com").await.contains("Autocrypt:"));
+        // A header the app already added is kept, not doubled.
+        let mut own = b"Autocrypt: addr=alice@example.com; keydata=AAAA\r\n".to_vec();
+        own.extend_from_slice(&msg("alice@example.com"));
+        dl.submit(a, vec!["x@remote.example".into()], own, "HTTPSA", false)
+            .await
+            .unwrap();
+        let item = dl.store.due(10).unwrap().pop().unwrap();
+        let m = String::from_utf8(dl.store.read_blob(&item.blob).unwrap()).unwrap();
+        assert_eq!(m.matches("Autocrypt:").count(), 1, "{m}");
     }
 
     fn inbox_texts(st: &Store, account: i64, folder: &str) -> Vec<String> {

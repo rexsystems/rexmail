@@ -10,6 +10,7 @@ import {
   FolderInputIcon,
   ForwardIcon,
   ImageOffIcon,
+  LockIcon,
   MailIcon,
   MailOpenIcon,
   PaperclipIcon,
@@ -1266,6 +1267,14 @@ function Reader({
                 </Button>
               )}
             </div>
+          )}
+          {m.openpgp && (
+            <p className="mt-5 flex items-center gap-2 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+              <LockIcon className="size-3.5 shrink-0" />
+              {m.openpgp === "encrypted"
+                ? "This message is encrypted; open it in a mail app with your private key."
+                : "This message is signed with OpenPGP; a mail app with OpenPGP can check the signature."}
+            </p>
           )}
           {m.blocked_images > 0 && (
             <p className="mt-5 flex items-center gap-2 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">

@@ -91,6 +91,8 @@ const MIGRATIONS: &[&str] = &[
     crate::dmarc_reports::MIGRATION,
     // 24: BIMI logos.
     crate::bimi::MIGRATION,
+    // 25: OpenPGP keys for WKD and Autocrypt.
+    crate::openpgp::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

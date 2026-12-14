@@ -79,6 +79,8 @@ export interface FullMessage {
   blocked_images: number;
   attachments: Attachment[];
   unsubscribe: string | null;
+  /** OpenPGP: the message is encrypted or signed; it's never decrypted here. */
+  openpgp: "encrypted" | "signed" | null;
   seen: boolean;
   flagged: boolean;
   answered: boolean;
