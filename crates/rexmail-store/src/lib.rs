@@ -20,6 +20,7 @@ mod quota;
 mod rules;
 mod scheduled;
 mod sharing;
+mod snooze;
 mod spam;
 pub mod time;
 mod tls;
@@ -58,6 +59,7 @@ pub use sharing::{
     GRANTABLE_RIGHTS, MAX_SHARES_PER_FOLDER, MailboxShare, OWNER_RIGHTS, ShareGrant, SharedMailbox,
     normalize_rights,
 };
+pub use snooze::{MAX_SNOOZE_AHEAD, MAX_SNOOZED, SNOOZED_FOLDER, check_snooze_until};
 pub use spam::{
     DEFAULT_JUNK_SCORE, DEFAULT_QUARANTINE_SCORE, Destination, ListEntry, ListKind, NotifyEvery,
     QuarantineDigest, QuarantineItem, SpamCheck, SpamSettings, normalize_pattern,

@@ -83,6 +83,8 @@ const MIGRATIONS: &[&str] = &[
     crate::webhooks::MIGRATION,
     // 20: webhook events for sent mail.
     crate::webhooks::EVENTS_MIGRATION,
+    // 21: snoozed mail.
+    crate::snooze::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

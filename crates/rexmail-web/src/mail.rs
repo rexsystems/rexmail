@@ -21,7 +21,9 @@ use axum::{
 use base64::Engine;
 use mail_parser::{Address, AddressList, MessageParser, MessagePart, MessageRef};
 use rexmail_delivery::SubmitError;
-use rexmail_store::{ListFilter, Mailbox, Store, StoreError, Summary, normalize_address, now};
+use rexmail_store::{
+    ListFilter, Mailbox, SNOOZED_FOLDER, Store, StoreError, Summary, normalize_address, now,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -55,6 +57,12 @@ pub(crate) fn role_of(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
         .map(|(_, r)| *r)
+}
+
+/// The webmail's role for a folder: the special ones, and Snoozed, which
+/// only the webmail treats apart (mail apps see a plain folder).
+fn webmail_role(name: &str) -> Option<&'static str> {
+    role_of(name).or((name == SNOOZED_FOLDER).then_some("snoozed"))
 }
 
 /// A folder of the signed-in account, or 404.
@@ -362,11 +370,17 @@ pub async fn mailboxes(State(ctx): State<Arc<WebContext>>, user: User) -> ApiRes
         .map(|c| (c.mailbox_id, (c.total, c.unread)))
         .collect();
     let mut list = st.mailboxes(account)?;
+    // Snoozed comes right after INBOX.
     list.sort_by_key(|m| {
         let rank = SPECIAL
             .iter()
             .position(|(n, _)| n.eq_ignore_ascii_case(&m.name))
-            .unwrap_or(SPECIAL.len());
+            .map(|i| i * 2)
+            .unwrap_or(if m.name == SNOOZED_FOLDER {
+                1
+            } else {
+                SPECIAL.len() * 2
+            });
         (rank, m.name.to_lowercase())
     });
     let out: Vec<Value> = list
@@ -376,7 +390,7 @@ pub async fn mailboxes(State(ctx): State<Arc<WebContext>>, user: User) -> ApiRes
             json!({
                 "id": m.id,
                 "name": m.name,
-                "role": role_of(&m.name),
+                "role": webmail_role(&m.name),
                 "total": total,
                 "unread": unread,
             })
@@ -456,7 +470,7 @@ pub async fn rename_mailbox(
     Json(body): Json<FolderName>,
 ) -> ApiResult<Json<Value>> {
     let m = own_mailbox(&ctx.store, user.info.id, id)?;
-    if role_of(&m.name).is_some() {
+    if webmail_role(&m.name).is_some() {
         return Err(ApiError::bad_request("this folder can't be renamed"));
     }
     let name = check_folder_name(&body.name)?;
@@ -470,7 +484,7 @@ pub async fn delete_mailbox(
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
     let m = own_mailbox(&ctx.store, user.info.id, id)?;
-    if role_of(&m.name).is_some() {
+    if webmail_role(&m.name).is_some() {
         return Err(ApiError::bad_request("this folder can't be deleted"));
     }
     ctx.store.delete_mailbox(user.info.id, &m.name)?;
@@ -608,12 +622,19 @@ pub async fn messages(
         flagged_only: q.flagged,
     };
     let offset = q.offset;
-    let (total, page) = ctx
+    let (total, page, snoozes) = ctx
         .store
         .run(move |st| -> ApiResult<_> {
-            mailbox_with(st, account, id, "r")?;
+            let m = mailbox_with(st, account, id, "r")?;
             fill_summaries(st, id)?;
-            Ok(st.list_messages(id, &filter, offset, limit)?)
+            let (total, page) = st.list_messages(id, &filter, offset, limit)?;
+            // Only the owner snoozes, so only the owner sees when.
+            let snoozes = if m.account_id == account {
+                st.snoozes_in(id)?
+            } else {
+                HashMap::new()
+            };
+            Ok((total, page, snoozes))
         })
         .await?;
     let items: Vec<Value> = page
@@ -634,6 +655,7 @@ pub async fn messages(
                 "flagged": has_flag(f, "\\Flagged"),
                 "answered": has_flag(f, "\\Answered"),
                 "draft": has_flag(f, "\\Draft"),
+                "snoozed_until": snoozes.get(&m.meta.uid),
             })
         })
         .collect();
@@ -1033,6 +1055,65 @@ pub async fn delete_messages(
         })
         .await?;
     Ok(Json(json!({ "count": n, "deleted_for_good": gone })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnoozeRequest {
+    mailbox_id: i64,
+    uids: Vec<u32>,
+    /// Unix time to bring the messages back at.
+    until: i64,
+}
+
+/// Snoozes messages of one's own folder until a time: they wait in
+/// Snoozed and come back to that folder then, unread, at the top.
+pub async fn snooze(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(body): Json<SnoozeRequest>,
+) -> ApiResult<Json<Value>> {
+    check_uids(&body.uids)?;
+    let account = user.info.id;
+    let until = body.until;
+    let (n, folder) = ctx
+        .store
+        .run(move |st| -> ApiResult<(usize, i64)> {
+            // Shared folders are someone else's mail: never snoozed.
+            own_mailbox(st, account, body.mailbox_id)?;
+            rexmail_store::check_snooze_until(until, now())?;
+            let n = st.snooze(account, body.mailbox_id, &body.uids, until)?;
+            Ok((n, st.snooze_folder(account)?.id))
+        })
+        .await?;
+    Ok(Json(
+        json!({ "snoozed": n, "until": until, "folder_id": folder }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnsnoozeRequest {
+    mailbox_id: i64,
+    uids: Vec<u32>,
+}
+
+/// Brings snoozed messages back now.
+pub async fn unsnooze(
+    State(ctx): State<Arc<WebContext>>,
+    user: User,
+    Json(body): Json<UnsnoozeRequest>,
+) -> ApiResult<Json<Value>> {
+    check_uids(&body.uids)?;
+    let account = user.info.id;
+    let n = ctx
+        .store
+        .run(move |st| -> ApiResult<usize> {
+            own_mailbox(st, account, body.mailbox_id)?;
+            Ok(st.unsnooze(account, body.mailbox_id, &body.uids)?)
+        })
+        .await?;
+    Ok(Json(json!({ "returned": n })))
 }
 
 // ---------------------------------------------------------------- writing

@@ -419,6 +419,8 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/mail/flags", post(mail::set_flags))
         .route("/mail/move", post(mail::move_messages))
         .route("/mail/delete", post(mail::delete_messages))
+        .route("/mail/snooze", post(mail::snooze))
+        .route("/mail/unsnooze", post(mail::unsnooze))
         .route(
             "/mail/send",
             post(mail::send).layer(DefaultBodyLimit::max(COMPOSE_LIMIT)),

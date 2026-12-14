@@ -4,7 +4,14 @@ import { useQuery } from "@tanstack/react-query";
 
 import { api } from "@/lib/api";
 
-export type Role = "inbox" | "drafts" | "sent" | "archive" | "junk" | "trash";
+export type Role =
+  | "inbox"
+  | "snoozed"
+  | "drafts"
+  | "sent"
+  | "archive"
+  | "junk"
+  | "trash";
 
 export interface Folder {
   id: number;
@@ -45,6 +52,8 @@ export interface ListItem {
   flagged: boolean;
   answered: boolean;
   draft: boolean;
+  /** When a snoozed message comes back, as a Unix time. */
+  snoozed_until?: number | null;
 }
 
 export interface Attachment {
@@ -89,6 +98,7 @@ export interface Page {
 
 export const folderLabels: Record<Role, string> = {
   inbox: "Inbox",
+  snoozed: "Snoozed",
   drafts: "Drafts",
   sent: "Sent",
   archive: "Archive",

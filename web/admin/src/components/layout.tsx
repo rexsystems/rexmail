@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlarmClockIcon,
   CalendarDaysIcon,
   CalendarClockIcon,
   ClockFadingIcon,
@@ -103,6 +104,7 @@ const domainAdminLinks = adminLinks.filter((l) =>
 
 const roleIcons: Record<Role, typeof InboxIcon> = {
   inbox: InboxIcon,
+  snoozed: AlarmClockIcon,
   drafts: FileTextIcon,
   sent: SendIcon,
   archive: ArchiveIcon,
@@ -203,7 +205,7 @@ function MailNav({ onNavigate }: { onNavigate?: () => void }) {
   const row = (f: Folder) => {
     const Icon = f.role ? roleIcons[f.role] : FolderIcon;
     const count =
-      f.role === "drafts"
+      f.role === "drafts" || f.role === "snoozed"
         ? f.total
         : f.role === "trash" || f.role === "sent"
           ? 0

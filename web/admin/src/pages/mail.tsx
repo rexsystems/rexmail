@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlarmClockIcon,
+  AlarmClockOffIcon,
   ArchiveIcon,
   ArrowLeftIcon,
   DownloadIcon,
@@ -25,6 +27,7 @@ import { toast } from "sonner";
 
 import { HtmlBody, TextBody } from "@/components/mail/body";
 import { type Draft, useCompose } from "@/components/mail/compose";
+import { SnoozeMenu, snoozeTime } from "@/components/mail/snooze";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -330,6 +333,52 @@ export function MailPage() {
     onError: (e) => toast.error(e.message),
   });
 
+  const snooze = useMutation({
+    mutationFn: (v: { uids: number[]; until: number }) =>
+      api.post<{ snoozed: number; until: number; folder_id: number }>(
+        "/mail/snooze",
+        { mailbox_id: folderId, uids: v.uids, until: v.until },
+      ),
+    onSuccess: (r, v) => {
+      const what = r.snoozed === 1 ? "Message" : `${r.snoozed} messages`;
+      toast(`${what} snoozed until ${snoozeTime(r.until)}`);
+      setSelected(new Set());
+      // Snoozing again from Snoozed only changes the time.
+      if (r.folder_id !== folderId) {
+        const next = neighbour(v.uids);
+        if (next !== uid) goTo(next);
+      }
+      refresh();
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  const unsnooze = useMutation({
+    mutationFn: (uids: number[]) =>
+      api.post<{ returned: number }>("/mail/unsnooze", {
+        mailbox_id: folderId,
+        uids,
+      }),
+    onSuccess: (r, uids) => {
+      toast(
+        r.returned === 1
+          ? "Message is back where it was"
+          : `${r.returned} messages are back where they were`,
+      );
+      setSelected(new Set());
+      const next = neighbour(uids);
+      if (next !== uid) goTo(next);
+      refresh();
+    },
+    onError: (e) => toast.error(e.message),
+  });
+
+  // Which snooze menu is open: the one over the message or the one for
+  // the selected messages. The keyboard opens them too.
+  const [snoozeMenu, setSnoozeMenu] = useState<"reader" | "selection" | null>(
+    null,
+  );
+
   const byRole = useCallback(
     (role: string) => folders.data?.find((f) => f.role === role),
     [folders.data],
@@ -411,8 +460,8 @@ export function MailPage() {
     [compose],
   );
 
-  // Keyboard: j/k move, e archive, # delete, r reply, a reply all, f
-  // forward, c compose, / search, u back to the list.
+  // Keyboard: j/k move, e archive, # delete, b snooze, r reply, a reply
+  // all, f forward, c compose, / search, u back to the list.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       const t = e.target as HTMLElement | null;
@@ -440,6 +489,12 @@ export function MailPage() {
         case "#":
         case "Delete":
           if (uid !== null) remove.mutate([uid]);
+          break;
+        case "b":
+          if (!folder || folder.owner || folder.role === "drafts") return;
+          if (uid !== null && m) setSnoozeMenu("reader");
+          else if (selected.size > 0) setSnoozeMenu("selection");
+          else return;
           break;
         case "r":
           if (m) reply(m, false);
@@ -470,6 +525,8 @@ export function MailPage() {
   }, [
     items,
     uid,
+    folder,
+    selected,
     message.data,
     archive,
     folderId,
@@ -499,6 +556,9 @@ export function MailPage() {
   // In a folder someone shares, moving and deleting need their leave.
   const canRemove = may(folder, "t") && may(folder, "e");
   const canMarkRead = may(folder, "s");
+  // Only one's own mail is snoozed; drafts wait in Drafts anyway.
+  const canSnooze = !folder.owner && folder.role !== "drafts";
+  const inSnoozed = folder.role === "snoozed";
 
   const moveMenu = (uids: number[], trigger: React.ReactNode) => (
     <DropdownMenu>
@@ -612,6 +672,33 @@ export function MailPage() {
                   </IconButton>
                 </>
               )}
+              {canSnooze && (
+                <SnoozeMenu
+                  open={snoozeMenu === "selection"}
+                  onOpenChange={(o) => setSnoozeMenu(o ? "selection" : null)}
+                  onSnooze={(until) =>
+                    snooze.mutate({ uids: selectedUids, until })
+                  }
+                  trigger={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={inSnoozed ? "Snooze until another time" : "Snooze"}
+                      title="Snooze (b)"
+                    >
+                      <AlarmClockIcon />
+                    </Button>
+                  }
+                />
+              )}
+              {inSnoozed && (
+                <IconButton
+                  label="Unsnooze"
+                  onClick={() => unsnooze.mutate(selectedUids)}
+                >
+                  <AlarmClockOffIcon />
+                </IconButton>
+              )}
               {canRemove && archive && folder.id !== archive.id && (
                 <IconButton
                   label="Archive"
@@ -694,7 +781,9 @@ export function MailPage() {
               <p className="mt-1 text-sm text-muted-foreground">
                 {query
                   ? "Try other words, or search another folder."
-                  : "New mail shows up here on its own."}
+                  : inSnoozed
+                    ? "Snooze a message to put it away until later."
+                    : "New mail shows up here on its own."}
               </p>
             </div>
           ) : (
@@ -758,8 +847,8 @@ export function MailPage() {
               <p className="text-sm font-medium">No message open</p>
               <p className="text-sm text-muted-foreground">
                 Pick one from the list. Keys: <Kbd>j</Kbd> <Kbd>k</Kbd> to move,{" "}
-                <Kbd>r</Kbd> to reply, <Kbd>e</Kbd> to archive, <Kbd>c</Kbd> to
-                write.
+                <Kbd>r</Kbd> to reply, <Kbd>e</Kbd> to archive, <Kbd>b</Kbd> to
+                snooze, <Kbd>c</Kbd> to write.
               </p>
             </div>
           </div>
@@ -807,6 +896,29 @@ export function MailPage() {
                 : undefined
             }
             onDelete={() => remove.mutate([uid])}
+            snoozedUntil={
+              items.find((i) => i.uid === uid)?.snoozed_until ?? null
+            }
+            snoozeMenu={
+              canSnooze ? (
+                <SnoozeMenu
+                  open={snoozeMenu === "reader"}
+                  onOpenChange={(o) => setSnoozeMenu(o ? "reader" : null)}
+                  onSnooze={(until) => snooze.mutate({ uids: [uid], until })}
+                  trigger={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={inSnoozed ? "Snooze until another time" : "Snooze"}
+                      title="Snooze (b)"
+                    >
+                      <AlarmClockIcon />
+                    </Button>
+                  }
+                />
+              ) : null
+            }
+            onUnsnooze={inSnoozed ? () => unsnooze.mutate([uid]) : undefined}
             onFlag={() =>
               flags.mutate({
                 uids: [uid],
@@ -911,9 +1023,19 @@ function MessageRow({
               {m.draft && <span className="mr-1 text-destructive">Draft</span>}
               {who}
             </span>
-            <time className="shrink-0 text-xs text-muted-foreground tabular-nums">
-              {listDate(m.date)}
-            </time>
+            {m.snoozed_until ? (
+              <time
+                className="flex shrink-0 items-center gap-1 text-xs text-primary tabular-nums"
+                dateTime={new Date(m.snoozed_until * 1000).toISOString()}
+              >
+                <AlarmClockIcon className="size-3" aria-hidden />
+                until {snoozeTime(m.snoozed_until)}
+              </time>
+            ) : (
+              <time className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                {listDate(m.date)}
+              </time>
+            )}
           </div>
           <div className="mt-0.5 flex items-center gap-1.5">
             <span
@@ -990,6 +1112,9 @@ function Reader({
   onFlag,
   onUnread,
   moveMenu,
+  snoozeMenu,
+  snoozedUntil,
+  onUnsnooze,
 }: {
   m: FullMessage;
   folder: Folder;
@@ -1003,6 +1128,9 @@ function Reader({
   onFlag: () => void;
   onUnread: () => void;
   moveMenu: React.ReactNode;
+  snoozeMenu: React.ReactNode;
+  snoozedUntil: number | null;
+  onUnsnooze?: () => void;
 }) {
   const from = m.from[0];
   const many = m.to.length + m.cc.length > 1;
@@ -1044,6 +1172,7 @@ function Reader({
             <ArchiveIcon />
           </IconButton>
         )}
+        {snoozeMenu}
         {may(folder, "t") && may(folder, "e") && moveMenu}
         {onJunk && (
           <IconButton label="Junk" onClick={onJunk}>
@@ -1122,6 +1251,22 @@ function Reader({
               {dateTime(m.date)}
             </time>
           </div>
+          {(snoozedUntil || onUnsnooze) && (
+            <div className="mt-5 flex items-center gap-2 rounded-md bg-primary/[0.06] px-3 py-2 text-sm">
+              <AlarmClockIcon className="size-4 shrink-0 text-primary" />
+              <span className="flex-1">
+                {snoozedUntil
+                  ? `Snoozed until ${dateTime(snoozedUntil)}. It comes back unread, at the top.`
+                  : "Not snoozed: it stays here until you move it."}
+              </span>
+              {onUnsnooze && snoozedUntil && (
+                <Button variant="outline" size="sm" onClick={onUnsnooze}>
+                  <AlarmClockOffIcon />
+                  Unsnooze
+                </Button>
+              )}
+            </div>
+          )}
           {m.blocked_images > 0 && (
             <p className="mt-5 flex items-center gap-2 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
               <ImageOffIcon className="size-3.5 shrink-0" />

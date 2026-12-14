@@ -181,7 +181,32 @@ impl Delivery {
         sent
     }
 
-    /// Sends held mail as it falls due, for as long as the server runs.
+    /// Brings back snoozed mail whose time has come. Returns how many
+    /// messages came back.
+    pub async fn wake_snoozed(&self) -> usize {
+        let mut woken = 0;
+        loop {
+            match self.store.run(|st| st.wake_snoozed(now(), 200)).await {
+                Ok(n) => {
+                    woken += n;
+                    if n < 200 {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    warn!("cannot bring back snoozed mail: {e}");
+                    break;
+                }
+            }
+        }
+        if woken > 0 {
+            info!("{woken} snoozed message(s) came back");
+        }
+        woken
+    }
+
+    /// Sends held mail as it falls due, and brings back snoozed mail, for
+    /// as long as the server runs.
     pub async fn send_later_loop(self: Arc<Self>) {
         match self.store.run(|st| st.scheduled_interrupted()).await {
             Ok(n) if n > 0 => warn!("{n} held message(s) were being sent when the server stopped"),
@@ -192,6 +217,7 @@ impl Delivery {
         loop {
             tick.tick().await;
             while self.send_due().await == 20 {}
+            self.wake_snoozed().await;
         }
     }
 }
@@ -207,5 +233,30 @@ mod tests {
             without_date(m),
             b"From: a@example.com\r\nSubject: x\r\n\r\nDate: stays\r\n".to_vec()
         );
+    }
+
+    #[tokio::test]
+    async fn snoozed_mail_comes_back_when_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = Store::open(dir.path()).unwrap();
+        st.add_domain("example.com").unwrap();
+        let a = st.create_account("ana@example.com", "x").unwrap().id;
+        let inbox = st.mailbox(a, "INBOX").unwrap().unwrap();
+        let blob = st.put_blob(b"Subject: hi\r\n\r\nbody\r\n").unwrap();
+        let soon = st
+            .append(inbox.id, &blob, 21, 1000, &["\\Seen".into()])
+            .unwrap();
+        let later = st.append(inbox.id, &blob, 21, 1000, &[]).unwrap();
+        let dl = Delivery::new(st.clone(), "mail.example.com");
+        st.snooze(a, inbox.id, &[soon], now() + 1).unwrap();
+        st.snooze(a, inbox.id, &[later], now() + 3600).unwrap();
+        assert_eq!(dl.wake_snoozed().await, 0);
+        tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+        assert_eq!(dl.wake_snoozed().await, 1);
+        let back = st.messages(inbox.id).unwrap();
+        assert_eq!(back.len(), 1);
+        assert!(back[0].flags.is_empty(), "back unread");
+        let snoozed = st.snooze_folder(a).unwrap();
+        assert_eq!(st.messages(snoozed.id).unwrap().len(), 1);
     }
 }
