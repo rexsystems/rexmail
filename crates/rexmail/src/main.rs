@@ -600,6 +600,7 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         },
         tls_reports: config.tls.reports,
         tls_report_rua: None,
+        webhook_wake: Some(delivery.webhook_wake.clone()),
     });
     if config.tls.reports {
         tokio::spawn(tls_reports(queue.clone(), delivery.clone()));

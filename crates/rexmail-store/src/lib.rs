@@ -67,8 +67,9 @@ pub use tls::{
 };
 pub use tlsrpt::TlsRptCount;
 pub use webhooks::{
-    MAX_PENDING_PER_WEBHOOK, MAX_WEBHOOK_URL, MAX_WEBHOOKS, Webhook, WebhookJob, WebhookSettings,
-    WebhookTarget, check_webhook_url,
+    EVENT_BOUNCED, EVENT_DEFERRED, EVENT_DELIVERED, EVENT_RECEIVED, MAX_PENDING_PER_WEBHOOK,
+    MAX_WEBHOOK_URL, MAX_WEBHOOKS, WEBHOOK_EVENTS, Webhook, WebhookJob, WebhookSettings,
+    WebhookTarget, check_events, check_webhook_url, webhook_event_id,
 };
 
 use rusqlite::{Connection, OptionalExtension, params};

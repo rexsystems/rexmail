@@ -3,10 +3,12 @@
 //!
 //! Each queue entry is one recipient. Temporary failures are retried with a
 //! growing delay for up to five days; permanent failures (and giving up)
-//! send a bounce to the local sender.
+//! send a bounce to the local sender. Each attempt is also posted to the
+//! sender's webhooks that asked for it.
 
 mod client;
 pub mod dane;
+mod events;
 pub mod mta_sts;
 mod resolve;
 pub mod tlsrpt;
@@ -50,6 +52,9 @@ pub struct QueueContext {
     pub tls_reports: bool,
     /// Where each domain wants its TLS reports, for tests without DNS.
     pub tls_report_rua: Option<RuaLookup>,
+    /// Wakes the webhook runner when an event for sent mail is queued.
+    /// None leaves the events for its next regular look.
+    pub webhook_wake: Option<Arc<Notify>>,
 }
 
 /// Finds a domain's TLS report addresses without DNS.
@@ -92,9 +97,11 @@ pub async fn run_once(ctx: &Arc<QueueContext>) -> rexmail_store::Result<usize> {
 /// Tries one queue entry and records the result.
 pub async fn process(ctx: &QueueContext, item: QueuedMessage) -> Outcome {
     let mut server = String::new();
-    let outcome = attempt(ctx, &item, &mut server).await;
+    let mut head = Vec::new();
+    let outcome = attempt(ctx, &item, &mut server, &mut head).await;
     let id = item.id;
     let expired = now() - item.created_at > MAX_QUEUE_AGE;
+    let mut next_attempt = None;
     let res = match &outcome {
         Outcome::Delivered(reply) => {
             info!(id, to = %item.recipient, "delivered: {reply}");
@@ -114,15 +121,27 @@ pub async fn process(ctx: &QueueContext, item: QueuedMessage) -> Outcome {
                 let delay = BACKOFF[(item.attempts as usize).min(BACKOFF.len() - 1)];
                 info!(id, to = %item.recipient, "will retry in {delay}s: {reason}");
                 let reason = reason.clone();
-                ctx.store
-                    .run(move |s| s.reschedule(id, now() + delay, &reason))
-                    .await
+                let at = now() + delay;
+                next_attempt = Some(at);
+                ctx.store.run(move |s| s.reschedule(id, at, &reason)).await
             }
         }
     };
     if let Err(e) = res {
         warn!(id, "could not update queue: {e}");
     }
+    events::queue(
+        ctx,
+        events::Attempted {
+            item: &item,
+            server: &server,
+            head: &head,
+            outcome: &outcome,
+            expired,
+            next_attempt,
+        },
+    )
+    .await;
     log(ctx, item, server, outcome.clone(), expired).await;
     outcome
 }
@@ -158,13 +177,20 @@ async fn log(
         .await;
 }
 
-/// Tries one entry; `server` is set to the name of the last server tried.
-async fn attempt(ctx: &QueueContext, item: &QueuedMessage, server: &mut String) -> Outcome {
+/// Tries one entry; `server` is set to the name of the last server tried
+/// and `head` to the message's header, for the webhook event.
+async fn attempt(
+    ctx: &QueueContext,
+    item: &QueuedMessage,
+    server: &mut String,
+    head: &mut Vec<u8>,
+) -> Outcome {
     let blob = item.blob.clone();
     let data = match ctx.store.run(move |s| s.read_blob(&blob)).await {
         Ok(d) => d,
         Err(e) => return Outcome::Temporary(format!("cannot read message: {e}")),
     };
+    *head = events::head_of(&data);
     // A relay host set for the sender's domain (or for the whole server)
     // takes the mail instead of the recipient's servers. Bounces, which
     // have no sender, always go directly.

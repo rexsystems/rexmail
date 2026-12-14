@@ -58,6 +58,7 @@ fn queue_ctx(store: Store, addr: SocketAddr) -> Arc<QueueContext> {
         dane: None,
         tls_reports: false,
         tls_report_rua: None,
+        webhook_wake: None,
     })
 }
 

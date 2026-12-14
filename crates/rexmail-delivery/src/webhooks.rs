@@ -1,7 +1,9 @@
-//! Webhooks: new mail posted as JSON to the addresses people set.
+//! Webhooks: mail events posted as JSON to the addresses people set.
 //!
 //! When a message is filed for an account, each of the account's active
-//! webhooks gets a delivery queued in the store with the whole JSON body.
+//! webhooks that asked for it gets a delivery queued in the store with the
+//! whole JSON body. The outbound queue does the same for what happened to
+//! mail the account sent.
 //! [`Delivery::webhook_loop`] posts them, signed with the webhook's secret,
 //! and tries again with growing waits for about a day.
 //!
@@ -13,21 +15,17 @@
 use crate::Delivery;
 use hmac::{Hmac, KeyInit, Mac};
 use mail_parser::{AddressList, MessageParser, MessagePart};
-use rexmail_store::{SpamCheck, Store, WebhookJob, now};
+use rexmail_store::{SpamCheck, Store, WebhookJob, now, webhook_event_id as event_id};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{
     net::{IpAddr, SocketAddr},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 use tracing::{debug, info, warn};
 
-/// The event sent for a message filed in a mailbox.
-pub const EVENT_RECEIVED: &str = "message.received";
+pub use rexmail_store::{EVENT_BOUNCED, EVENT_DEFERRED, EVENT_DELIVERED, EVENT_RECEIVED};
 /// The event sent by the panel's test button.
 pub const EVENT_TEST: &str = "webhook.test";
 
@@ -60,23 +58,12 @@ const RETRY_AFTER: [i64; 8] = [
 /// Deliveries older than this are dropped, whatever their tries.
 const MAX_AGE: i64 = 3 * 86400;
 
-static EVENT_IDS: AtomicU64 = AtomicU64::new(0);
-
 /// When to try a delivery again after it failed `tries` times before
 /// (this one not counted); `None` gives up.
 fn retry_at(tries: u32, created_at: i64, t: i64) -> Option<i64> {
     let wait = *RETRY_AFTER.get(tries as usize)?;
     let at = t + wait;
     (at - created_at <= MAX_AGE).then_some(at)
-}
-
-/// An id for one event, the same in every try of it.
-fn event_id() -> String {
-    format!(
-        "evt_{:x}{:06x}",
-        now(),
-        EVENT_IDS.fetch_add(1, Ordering::Relaxed) & 0xff_ffff
-    )
 }
 
 /// HMAC-SHA256 of `data` under `key`, in hex.
@@ -830,5 +817,48 @@ Content-Disposition: attachment; filename=a.pdf\r\n\r\n%PDF-1\r\n--b--\r\n";
         );
         assert_eq!(v["spam_score"], 8.0);
         assert!(v["message"].get("text").is_none());
+    }
+
+    #[tokio::test]
+    async fn new_mail_goes_only_to_webhooks_that_want_it() {
+        let (_d, dl, bob) = setup(Role::Admin);
+        let (url, mut rx) = receiver(200).await;
+        let sent_only = dl
+            .store
+            .add_webhook(
+                bob,
+                &WebhookSettings {
+                    url: url.clone(),
+                    events: vec![EVENT_DELIVERED.into(), EVENT_BOUNCED.into()],
+                    ..WebhookSettings::default()
+                },
+                "whsec_test",
+            )
+            .unwrap()
+            .id;
+        deliver(&dl, bob);
+        assert_eq!(
+            dl.store.webhook(bob, sent_only).unwrap().unwrap().pending,
+            0
+        );
+        assert_eq!(dl.run_webhooks_once().await.unwrap(), 0);
+
+        // An event the outbound queue queued is posted like any other.
+        let body = json!({ "event": EVENT_BOUNCED, "id": event_id() }).to_string();
+        assert!(
+            dl.store
+                .queue_webhook(sent_only, EVENT_BOUNCED, &body)
+                .unwrap()
+        );
+        assert_eq!(dl.run_webhooks_once().await.unwrap(), 1);
+        let req = rx.recv().await.unwrap();
+        let (head, got) = req.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("x-rexmail-event: message.bounced")
+        );
+        assert_eq!(got, body);
+        let w = dl.store.webhook(bob, sent_only).unwrap().unwrap();
+        assert_eq!((w.last_ok, w.pending), (Some(true), 0));
     }
 }

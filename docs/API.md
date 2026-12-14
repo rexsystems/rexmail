@@ -87,8 +87,19 @@ password. Calendars and contacts are at `/.well-known/caldav` and
 ## Webhooks for new mail
 
 Each person can have up to five webhooks, set under **Webhooks** in the panel.
+Each webhook chooses its events (new webhooks get `message.received` unless
+told otherwise):
+
+| Event | When |
+| --- | --- |
+| `message.received` | A message was filed in one of the account's folders |
+| `message.delivered` | The recipient's server took a message the account sent |
+| `message.deferred` | A message the account sent failed for now; it will be tried again |
+| `message.bounced` | A message the account sent was refused, or given up on after 5 days |
+
 Every message filed in one of their folders (not Junk, unless the webhook asks
-for it; never quarantined mail) is posted to each active webhook as JSON:
+for it; never quarantined mail) is posted to each active webhook that chose
+`message.received` as JSON:
 
 ```http
 POST /new-mail HTTP/1.1
@@ -148,6 +159,49 @@ X-Rexmail-Signature: t=1765720000,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0
 - The **Send a test** button posts a `webhook.test` event at once and shows
   the answer.
 
+### Events for sent mail
+
+Each try to hand a message to another server is posted, once for each
+recipient, to the webhooks of the account that owns the envelope sender (its
+own address or one of its aliases: the account a bounce would reach). Mail
+with an empty sender, like bounces, and mail forwarded from elsewhere has no
+such account and isn't posted.
+
+```json
+{
+  "event": "message.deferred",
+  "id": "evt_6940a1c0000002",
+  "created_at": 1765720000,
+  "account": "you@example.com",
+  "envelope": { "from": "sales@example.com", "to": "ana@example.org" },
+  "message": { "message_id": "xyz@example.com", "subject": "Hello" },
+  "delivery": {
+    "status": "deferred",
+    "remote_host": "mx.example.org",
+    "reply": "451 4.7.1 Try again later",
+    "attempts": 1,
+    "queued_at": 1765719990,
+    "next_attempt_at": 1765720300
+  }
+}
+```
+
+- `delivery.status` is `delivered`, `deferred` or `bounced`, matching the
+  event. `remote_host` is the last server tried (empty when none could be
+  found) and `reply` its answer or why it couldn't be reached, cut at 2000
+  characters. `attempts` counts this one.
+- `message.deferred` has `next_attempt_at`, a Unix time. Mail is tried again
+  after 5, 10 and 30 minutes, then 1, 2, 4 and every 8 hours.
+- `message.bounced` has `permanent` (the server refused it) and `gave_up`
+  (still failing after 5 days in the queue).
+- `message_id` and `subject` come from the message's header and are `null`
+  when it can't be read.
+
+### The panel API
+
 The panel's own API has them at `/api/me/webhooks` (list, add), `PATCH` and
 `DELETE /api/me/webhooks/{id}`, `POST /api/me/webhooks/{id}/secret` for a new
-secret and `POST /api/me/webhooks/{id}/test`.
+secret and `POST /api/me/webhooks/{id}/test`. Adding and changing take
+`url`, `description`, `active` (changes only), `include_junk`,
+`include_body` and `events`, a list of the event names above with at least
+one in it; the list answer names them all in `events`.

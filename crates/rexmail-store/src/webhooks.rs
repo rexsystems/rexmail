@@ -7,6 +7,7 @@
 
 use crate::{Result, Store, StoreError, now};
 use rusqlite::{OptionalExtension, Row, params};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const MIGRATION: &str = r#"
     CREATE TABLE webhooks (
@@ -38,6 +39,40 @@ pub(crate) const MIGRATION: &str = r#"
     CREATE INDEX webhook_jobs_hook ON webhook_jobs(webhook_id);
 "#;
 
+/// Lets each webhook choose its events. Webhooks made before only knew
+/// new mail, so that stays their choice.
+pub(crate) const EVENTS_MIGRATION: &str = r#"
+    ALTER TABLE webhooks ADD COLUMN events TEXT NOT NULL DEFAULT 'message.received';
+"#;
+
+/// A message was filed in one of the account's folders.
+pub const EVENT_RECEIVED: &str = "message.received";
+/// The remote server took a message the account sent.
+pub const EVENT_DELIVERED: &str = "message.delivered";
+/// A message the account sent failed for now and will be tried again.
+pub const EVENT_DEFERRED: &str = "message.deferred";
+/// A message the account sent failed for good, or was given up on.
+pub const EVENT_BOUNCED: &str = "message.bounced";
+/// Every event a webhook can ask for, in the order they're shown.
+pub const WEBHOOK_EVENTS: [&str; 4] = [
+    EVENT_RECEIVED,
+    EVENT_DELIVERED,
+    EVENT_DEFERRED,
+    EVENT_BOUNCED,
+];
+
+static EVENT_IDS: AtomicU64 = AtomicU64::new(0);
+
+/// An id for one event, the same in every try of it and in every
+/// webhook it goes to.
+pub fn webhook_event_id() -> String {
+    format!(
+        "evt_{:x}{:06x}",
+        now(),
+        EVENT_IDS.fetch_add(1, Ordering::Relaxed) & 0xff_ffff
+    )
+}
+
 /// Most webhooks one account may have.
 pub const MAX_WEBHOOKS: usize = 5;
 /// Most deliveries waiting for one webhook; past that, new mail isn't
@@ -59,6 +94,8 @@ pub struct Webhook {
     pub include_junk: bool,
     /// Put the message's text and HTML in the post, not only its headers.
     pub include_body: bool,
+    /// The events it gets, in the order of [`WEBHOOK_EVENTS`].
+    pub events: Vec<String>,
     pub created_at: i64,
     pub last_at: Option<i64>,
     pub last_ok: Option<bool>,
@@ -78,6 +115,8 @@ pub struct WebhookSettings {
     pub active: bool,
     pub include_junk: bool,
     pub include_body: bool,
+    /// Some of [`WEBHOOK_EVENTS`].
+    pub events: Vec<String>,
 }
 
 impl Default for WebhookSettings {
@@ -88,6 +127,7 @@ impl Default for WebhookSettings {
             active: true,
             include_junk: false,
             include_body: true,
+            events: vec![EVENT_RECEIVED.to_owned()],
         }
     }
 }
@@ -103,8 +143,43 @@ impl WebhookSettings {
         if self.description.chars().count() > 200 {
             return Err(StoreError::Invalid("the description is too long".into()));
         }
+        self.events = check_events(&self.events)?;
         Ok(())
     }
+}
+
+/// Checks a choice of events and puts it in the usual order without
+/// repeats. At least one is needed: a webhook that wants nothing should
+/// be switched off instead.
+pub fn check_events<S: AsRef<str>>(events: &[S]) -> Result<Vec<String>> {
+    if let Some(bad) = events
+        .iter()
+        .map(|e| e.as_ref().trim())
+        .find(|e| !WEBHOOK_EVENTS.contains(e))
+    {
+        let bad: String = bad.chars().take(40).collect();
+        return Err(StoreError::Invalid(format!(
+            "there's no event called {bad:?}; the events are {}",
+            WEBHOOK_EVENTS.join(", ")
+        )));
+    }
+    let chosen: Vec<String> = WEBHOOK_EVENTS
+        .iter()
+        .filter(|known| events.iter().any(|e| e.as_ref().trim() == **known))
+        .map(|e| (*e).to_owned())
+        .collect();
+    if chosen.is_empty() {
+        return Err(StoreError::Invalid("choose at least one event".into()));
+    }
+    Ok(chosen)
+}
+
+/// The events column holds names joined by commas.
+fn events_from_column(s: &str) -> Vec<String> {
+    s.split(',')
+        .filter(|e| !e.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Checks the shape of a webhook address. Where it points is checked
@@ -169,7 +244,7 @@ pub struct WebhookTarget {
 
 const COLUMNS: &str = "w.id, w.account_id, w.url, w.description, w.active, w.include_junk,
      w.include_body, w.created_at, w.last_at, w.last_ok, w.last_status,
-     (SELECT COUNT(*) FROM webhook_jobs j WHERE j.webhook_id = w.id), w.secret";
+     (SELECT COUNT(*) FROM webhook_jobs j WHERE j.webhook_id = w.id), w.secret, w.events";
 
 fn webhook_row(r: &Row<'_>) -> rusqlite::Result<Webhook> {
     let secret: String = r.get(12)?;
@@ -181,6 +256,7 @@ fn webhook_row(r: &Row<'_>) -> rusqlite::Result<Webhook> {
         active: r.get(4)?,
         include_junk: r.get(5)?,
         include_body: r.get(6)?,
+        events: events_from_column(&r.get::<_, String>(13)?),
         created_at: r.get(7)?,
         last_at: r.get(8)?,
         last_ok: r.get(9)?,
@@ -246,8 +322,8 @@ impl Store {
         }
         tx.execute(
             "INSERT INTO webhooks(account_id, url, secret, description, active,
-                 include_junk, include_body, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 include_junk, include_body, created_at, events)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 account_id,
                 s.url,
@@ -256,7 +332,8 @@ impl Store {
                 s.active,
                 s.include_junk,
                 s.include_body,
-                now()
+                now(),
+                s.events.join(",")
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -278,7 +355,7 @@ impl Store {
         let tx = conn.transaction()?;
         let changed = tx.execute(
             "UPDATE webhooks SET url = ?3, description = ?4, active = ?5,
-                 include_junk = ?6, include_body = ?7
+                 include_junk = ?6, include_body = ?7, events = ?8
              WHERE id = ?1 AND account_id = ?2",
             params![
                 id,
@@ -287,7 +364,8 @@ impl Store {
                 s.description,
                 s.active,
                 s.include_junk,
-                s.include_body
+                s.include_body,
+                s.events.join(",")
             ],
         )?;
         if changed > 0 && !s.active {
@@ -318,16 +396,29 @@ impl Store {
         )? > 0)
     }
 
-    /// The account's webhooks that want a message: the active ones, and
-    /// of those only the ones asking for Junk when it is junk.
+    /// The account's webhooks that want a new message: the active ones
+    /// asking for `message.received`, and of those only the ones asking
+    /// for Junk when it is junk.
     pub fn webhook_targets(&self, account_id: i64, junk: bool) -> Result<Vec<WebhookTarget>> {
+        self.targets(account_id, EVENT_RECEIVED, junk)
+    }
+
+    /// The account's active webhooks that asked for `event`.
+    pub fn webhook_targets_for(&self, account_id: i64, event: &str) -> Result<Vec<WebhookTarget>> {
+        self.targets(account_id, event, false)
+    }
+
+    fn targets(&self, account_id: i64, event: &str, junk: bool) -> Result<Vec<WebhookTarget>> {
         let conn = self.conn();
+        // Event names have no commas, so a comma on each side finds a
+        // whole name only.
         let mut st = conn.prepare_cached(
             "SELECT id, include_body FROM webhooks
              WHERE account_id = ?1 AND active = 1 AND (?2 = 0 OR include_junk = 1)
+               AND instr(',' || events || ',', ',' || ?3 || ',') > 0
              ORDER BY id",
         )?;
-        let rows = st.query_map(params![account_id, junk], |r| {
+        let rows = st.query_map(params![account_id, junk, event], |r| {
             Ok(WebhookTarget {
                 id: r.get(0)?,
                 include_body: r.get(1)?,
@@ -660,5 +751,61 @@ mod tests {
         // Deleting the webhook takes its deliveries with it.
         assert!(st.delete_webhook(a, w.id).unwrap());
         assert!(st.due_webhook_jobs(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn events_are_checked_and_ordered() {
+        assert_eq!(
+            check_events(&["message.bounced", " message.received", "message.bounced"]).unwrap(),
+            vec![EVENT_RECEIVED, EVENT_BOUNCED]
+        );
+        assert!(check_events::<&str>(&[]).is_err());
+        assert!(check_events(&["message.received", "message.read"]).is_err());
+        assert!(check_events(&["MESSAGE.RECEIVED"]).is_err());
+        let mut s = settings("https://a.example.org/");
+        s.events = vec!["x".repeat(10_000)];
+        let e = s.validate(false).unwrap_err().to_string();
+        assert!(e.len() < 300, "the error doesn't echo it all: {e}");
+    }
+
+    #[test]
+    fn targets_follow_the_events() {
+        let (_d, st, a) = store();
+        let old = st
+            .add_webhook(a, &settings("https://a.example.org/"), "s")
+            .unwrap();
+        assert_eq!(old.events, vec![EVENT_RECEIVED]);
+        let mut s = settings("https://b.example.org/");
+        s.events = vec![EVENT_BOUNCED.into(), EVENT_DELIVERED.into()];
+        s.validate(false).unwrap();
+        let sent = st.add_webhook(a, &s, "s").unwrap();
+        assert_eq!(sent.events, vec![EVENT_DELIVERED, EVENT_BOUNCED]);
+        let ids = |event| -> Vec<i64> {
+            st.webhook_targets_for(a, event)
+                .unwrap()
+                .iter()
+                .map(|t| t.id)
+                .collect()
+        };
+        assert_eq!(ids(EVENT_RECEIVED), vec![old.id]);
+        assert_eq!(ids(EVENT_DELIVERED), vec![sent.id]);
+        assert_eq!(ids(EVENT_BOUNCED), vec![sent.id]);
+        assert!(ids(EVENT_DEFERRED).is_empty());
+        // Part of a name finds nothing.
+        assert!(ids("message").is_empty());
+        assert!(ids("message.bounced,message.delivered").is_empty());
+        assert_eq!(st.webhook_targets(a, false).unwrap().len(), 1);
+
+        s.events = WEBHOOK_EVENTS.iter().map(|e| e.to_string()).collect();
+        let all = st.update_webhook(a, sent.id, &s).unwrap().unwrap();
+        assert_eq!(all.events, WEBHOOK_EVENTS);
+        assert_eq!(ids(EVENT_DEFERRED), vec![sent.id]);
+        assert_eq!(ids(EVENT_RECEIVED), vec![old.id, sent.id]);
+    }
+
+    #[test]
+    fn event_ids_differ() {
+        assert_ne!(webhook_event_id(), webhook_event_id());
+        assert!(webhook_event_id().starts_with("evt_"));
     }
 }

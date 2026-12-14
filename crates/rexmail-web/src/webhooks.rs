@@ -1,4 +1,4 @@
-//! Webhooks: each person's own addresses that new mail is posted to.
+//! Webhooks: each person's own addresses that mail events are posted to.
 
 use crate::{
     WebContext,
@@ -11,7 +11,7 @@ use axum::{
     extract::{Path, State},
 };
 use rexmail_delivery::webhooks::{self as hooks, EVENT_TEST};
-use rexmail_store::{MAX_WEBHOOKS, Webhook, WebhookSettings, now};
+use rexmail_store::{EVENT_RECEIVED, MAX_WEBHOOKS, WEBHOOK_EVENTS, Webhook, WebhookSettings, now};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -24,6 +24,7 @@ fn webhook_json(w: &Webhook) -> Value {
         "active": w.active,
         "include_junk": w.include_junk,
         "include_body": w.include_body,
+        "events": w.events,
         "created_at": w.created_at,
         "last_at": w.last_at,
         "last_ok": w.last_ok,
@@ -63,6 +64,7 @@ pub async fn list(State(ctx): State<Arc<WebContext>>, user: User) -> ApiResult<J
         "webhooks": hooks,
         "max": MAX_WEBHOOKS,
         "may_use_http": user.is_admin(),
+        "events": WEBHOOK_EVENTS,
     })))
 }
 
@@ -76,10 +78,16 @@ pub struct NewBody {
     include_junk: bool,
     #[serde(default = "yes")]
     include_body: bool,
+    #[serde(default = "received")]
+    events: Vec<String>,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn received() -> Vec<String> {
+    vec![EVENT_RECEIVED.to_owned()]
 }
 
 /// Adds a webhook. Its secret is in the answer, this one time.
@@ -94,6 +102,7 @@ pub async fn add(
         active: true,
         include_junk: b.include_junk,
         include_body: b.include_body,
+        events: b.events,
     };
     checked(&user, &mut s).await?;
     let secret = new_secret();
@@ -112,6 +121,7 @@ pub struct ChangeBody {
     active: Option<bool>,
     include_junk: Option<bool>,
     include_body: Option<bool>,
+    events: Option<Vec<String>>,
 }
 
 /// Changes what is given and keeps the rest.
@@ -129,6 +139,7 @@ pub async fn update(
         active: b.active.unwrap_or(w.active),
         include_junk: b.include_junk.unwrap_or(w.include_junk),
         include_body: b.include_body.unwrap_or(w.include_body),
+        events: b.events.unwrap_or(w.events),
     };
     if url_changed {
         checked(&user, &mut s).await?;

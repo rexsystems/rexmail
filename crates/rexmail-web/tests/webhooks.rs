@@ -303,3 +303,93 @@ async fn the_test_button_posts_a_signed_event() {
         (Some(true), "HTTP 204")
     );
 }
+
+#[tokio::test]
+async fn webhooks_choose_their_events() {
+    let p = start().await;
+    let bob = client();
+    assert_eq!(login(&bob, &p, "bob@x.org", "bob password 12").await.0, 200);
+    let (_, v) = call(&bob, &p, "GET", "/api/me/webhooks", json!(null)).await;
+    assert_eq!(
+        v["events"],
+        json!([
+            "message.received",
+            "message.delivered",
+            "message.deferred",
+            "message.bounced"
+        ])
+    );
+
+    // Without a choice, a webhook gets new mail as before.
+    let (s, v) = call(
+        &bob,
+        &p,
+        "POST",
+        "/api/me/webhooks",
+        json!({ "url": "https://1.1.1.1/a" }),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["webhook"]["events"], json!(["message.received"]));
+
+    // Unknown events and an empty choice are refused.
+    for events in [json!(["message.read"]), json!([]), json!("message.bounced")] {
+        let (s, v) = call(
+            &bob,
+            &p,
+            "POST",
+            "/api/me/webhooks",
+            json!({ "url": "https://1.1.1.1/b", "events": events }),
+        )
+        .await;
+        assert!(s == 400 || s == 422, "{events}: {s} {v}");
+    }
+
+    let (s, v) = call(
+        &bob,
+        &p,
+        "POST",
+        "/api/me/webhooks",
+        json!({
+            "url": "https://1.1.1.1/b",
+            "events": ["message.bounced", "message.delivered", "message.bounced"]
+        }),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["webhook"]["events"],
+        json!(["message.delivered", "message.bounced"])
+    );
+    let id = v["webhook"]["id"].as_i64().unwrap();
+    let path = format!("/api/me/webhooks/{id}");
+
+    // A change of events keeps the rest; other changes keep the events.
+    let (s, v) = call(
+        &bob,
+        &p,
+        "PATCH",
+        &path,
+        json!({ "events": ["message.deferred"] }),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["webhook"]["events"], json!(["message.deferred"]));
+    assert_eq!(v["webhook"]["url"], "https://1.1.1.1/b");
+    let (_, v) = call(&bob, &p, "PATCH", &path, json!({ "description": "x" })).await;
+    assert_eq!(v["webhook"]["events"], json!(["message.deferred"]));
+    let (s, _) = call(&bob, &p, "PATCH", &path, json!({ "events": ["nope"] })).await;
+    assert_eq!(s, 400);
+    let targets = p
+        .store
+        .webhook_targets_for(p.bob, "message.deferred")
+        .unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].id, id);
+    assert!(
+        p.store
+            .webhook_targets_for(p.bob, "message.bounced")
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -71,6 +71,7 @@ fn ctx(store: Store, addr: SocketAddr, trust: Option<tokio_rustls::TlsConnector>
         dane: None,
         tls_reports: false,
         tls_report_rua: None,
+        webhook_wake: None,
     }
 }
 
