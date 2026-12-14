@@ -59,6 +59,13 @@ max_recipients = 100
 auth_failures_per_ip = 10
 auth_block_seconds = 900
 
+[lists]
+# How fast mailing lists send their posts, for each list.
+per_minute = 60
+max_per_hour = 1000
+max_subscribers = 10000
+max_per_account = 5
+
 [logs]
 # Days the logs in the panel are kept; 0 keeps them for good.
 delivery_days = 30  # mail sent, received, put off and refused

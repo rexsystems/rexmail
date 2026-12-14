@@ -17,6 +17,7 @@ mod delegation;
 mod dmarc_reports;
 mod forwarding;
 mod jmap;
+mod lists;
 mod logs;
 mod mail;
 mod openpgp;
@@ -50,6 +51,11 @@ pub use dmarc_reports::{
 };
 pub use forwarding::{ForwardingHost, HostPattern};
 pub use jmap::{ChangeKind, Changes, Upload};
+pub use lists::{
+    CONFIRM_RESEND_AFTER, Campaign, LIST_BOUNCE_LIMIT, ListSettings, ListTarget, MAX_LIST_HTML,
+    MAX_LIST_SUBJECT, MAX_LIST_TEXT, MailingList, SubscribeOutcome, Subscriber, SubscriberStatus,
+    TokenPurpose,
+};
 pub use logs::{
     DeliveryEntry, DeliverySearch, DeliveryStatus, Direction, LogPage, LoggedDelivery, LoginEntry,
     LoginSearch, LoginVia, MAX_LOG_PAGE, QueueStats,

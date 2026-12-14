@@ -407,6 +407,14 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
         push_contact: Some(config.web.url(&config.server.hostname))
             .filter(|u| u.starts_with("https://"))
             .unwrap_or_else(|| format!("mailto:postmaster@{}", config.server.hostname)),
+        // Links in list mail point at the panel.
+        public_url: config.web.url(&config.server.hostname),
+        lists: rexmail_delivery::lists::ListLimits {
+            per_minute: config.lists.per_minute,
+            max_per_hour: config.lists.max_per_hour,
+            max_subscribers: config.lists.max_subscribers,
+            max_per_account: config.lists.max_per_account,
+        },
         ..rexmail_delivery::Delivery::new(store.clone(), &config.server.hostname)
     });
     let queue_wake = delivery.queue_wake.clone();
@@ -628,6 +636,7 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
     tokio::spawn(delivery.clone().send_later_loop());
     tokio::spawn(delivery.clone().webhook_loop());
     tokio::spawn(delivery.clone().push_loop());
+    tokio::spawn(delivery.clone().list_loop());
     if config.filter.spam {
         tokio::spawn(rexmail_filter::housekeeping(
             store.clone(),

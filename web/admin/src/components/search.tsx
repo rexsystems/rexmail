@@ -97,6 +97,7 @@ const places: { to: string; label: string; words: string; who: Who }[] = [
   { to: "/calendars", label: "Calendars and contacts", words: "caldav carddav address book events share", who: "all" },
   { to: "/import", label: "Import mail", words: "imap sync migrate move gmail", who: "all" },
   { to: "/temporary-addresses", label: "Temporary addresses", words: "disposable throwaway alias", who: "all" },
+  { to: "/mailing-lists", label: "Mailing lists", words: "newsletter announce list subscribers campaign bulk", who: "all" },
   { to: "/encryption-keys", label: "Encryption keys", words: "openpgp pgp gpg gnupg public key wkd autocrypt encrypt", who: "all" },
   { to: "/ai", label: "AI help", words: "claude anthropic summarize summary draft reply assistant", who: "all" },
   { to: "/notifications", label: "Notifications", words: "push alert phone desktop browser app install new mail lock screen", who: "all" },

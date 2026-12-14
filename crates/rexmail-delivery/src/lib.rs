@@ -26,6 +26,7 @@ pub mod autocrypt;
 mod booking;
 pub mod dmarc_reports;
 mod later;
+pub mod lists;
 pub mod push;
 pub mod webhooks;
 
@@ -55,6 +56,12 @@ pub struct Delivery {
     /// Lets notifications go to plain http and private addresses. Only
     /// for tests, which run push services on this machine.
     pub push_private_ok: bool,
+    /// The panel's address, for links in list mail.
+    pub public_url: String,
+    /// How fast and how much mailing lists send.
+    pub lists: lists::ListLimits,
+    /// Wakes the list runner when a post starts.
+    pub list_wake: Arc<Notify>,
 }
 
 /// Virus scanning settings.
@@ -249,6 +256,9 @@ impl Delivery {
             push_wake: Arc::new(Notify::new()),
             push_contact: format!("mailto:postmaster@{hostname}"),
             push_private_ok: false,
+            public_url: format!("https://{hostname}"),
+            lists: lists::ListLimits::default(),
+            list_wake: Arc::new(Notify::new()),
         }
     }
 

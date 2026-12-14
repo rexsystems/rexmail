@@ -3,8 +3,9 @@
 //!
 //! Each queue entry is one recipient. Temporary failures are retried with a
 //! growing delay for up to five days; permanent failures (and giving up)
-//! send a bounce to the local sender. Each attempt is also posted to the
-//! sender's webhooks that asked for it.
+//! send a bounce to the local sender, or count one for a mailing list's
+//! subscriber. Each attempt is also posted to the sender's webhooks that
+//! asked for it.
 
 mod client;
 pub mod dane;
@@ -406,6 +407,11 @@ async fn bounce(ctx: &QueueContext, item: &QueuedMessage, reason: &str) {
     let res = ctx
         .store
         .run(move |s| -> rexmail_store::Result<()> {
+            // Mail from a mailing list: count the bounce for that
+            // subscriber instead of telling anyone.
+            if s.record_list_bounce(&sender, &recipient)? {
+                return Ok(());
+            }
             let Some(account) = s.resolve_recipient(&sender)? else {
                 return Ok(());
             };

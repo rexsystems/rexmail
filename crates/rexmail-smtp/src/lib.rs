@@ -17,7 +17,7 @@ pub use address::{Path, parse_path};
 
 use rexmail_auth::{Authenticator, LoginResult, decode_b64_line, decode_sasl_plain};
 use rexmail_delivery::{Delivery, Recipient, Route, Source, SubmitError};
-use rexmail_store::{DeliveryStatus, Direction, LoggedDelivery, Store, domain_of, now};
+use rexmail_store::{DeliveryStatus, Direction, ListTarget, LoggedDelivery, Store, domain_of, now};
 use rexmail_tls::{MaybeTls, TlsAcceptor, read_line_limited};
 use std::{
     io,
@@ -162,6 +162,9 @@ struct Session {
     rcpt_addrs: Vec<String>,
     /// When to send the message, from HOLDFOR or HOLDUNTIL (RFC 4865).
     hold_until: Option<i64>,
+    /// List subscribers who asked to leave by mailing their own
+    /// unsubscribe address.
+    unsubscribes: Vec<i64>,
     errors: u32,
 }
 
@@ -172,6 +175,7 @@ impl Session {
         self.rcpts.clear();
         self.rcpt_addrs.clear();
         self.hold_until = None;
+        self.unsubscribes.clear();
     }
 }
 
@@ -244,6 +248,7 @@ pub async fn handle(
         size: 0,
         rcpts: Vec::new(),
         rcpt_addrs: Vec::new(),
+        unsubscribes: Vec::new(),
         hold_until: None,
         errors: 0,
     };
@@ -629,6 +634,32 @@ async fn cmd_rcpt(
     let addr = path.address;
     let from = s.mail_from.clone().unwrap_or_default();
     let to = [Recipient::Remote(addr.clone())];
+    // Mailing lists come first, even before a catch-all: they are
+    // announce-only, and each subscriber has an address to leave by.
+    let lookup = addr.clone();
+    match ctx.store.run(move |st| st.list_target(&lookup)).await {
+        Ok(Some(ListTarget::Post(_))) => {
+            s.errors += 1;
+            let why = "announce-only list";
+            log_refused(ctx, s, &from, &to, DeliveryStatus::Rejected, why).await;
+            return send(
+                conn,
+                "550 5.7.1 This list is announce-only; mail to it isn't read",
+            )
+            .await;
+        }
+        Ok(Some(ListTarget::Unsubscribe(sub))) => {
+            if !s.unsubscribes.contains(&sub) {
+                s.unsubscribes.push(sub);
+            }
+            return send(conn, "250 2.1.5 OK").await;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            warn!("store error: {e}");
+            return send(conn, "451 4.3.0 Temporary server error").await;
+        }
+    }
     let lookup = addr.clone();
     let res = ctx
         .store
@@ -933,7 +964,7 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
     if s.mail_from.is_none() {
         return send(conn, "503 5.5.1 Send MAIL first").await;
     }
-    if s.rcpts.is_empty() {
+    if s.rcpts.is_empty() && s.unsubscribes.is_empty() {
         return send(conn, "554 5.5.1 No valid recipients").await;
     }
     send(conn, "354 Start mail input; end with <CRLF>.<CRLF>").await?;
@@ -994,8 +1025,30 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
     let mail_from = s.mail_from.clone().unwrap_or_default();
     let rcpts = std::mem::take(&mut s.rcpts);
     let rcpt_addrs = std::mem::take(&mut s.rcpt_addrs);
+    let unsubscribes = std::mem::take(&mut s.unsubscribes);
     let hold_until = s.hold_until;
     s.reset_transaction();
+    // Whatever the message says, mailing an unsubscribe address is the
+    // request; it carries its own token.
+    if !unsubscribes.is_empty() {
+        let res = ctx
+            .store
+            .run(move |st| {
+                for sub in unsubscribes {
+                    st.unsubscribe(sub)?;
+                }
+                Ok::<_, rexmail_store::StoreError>(())
+            })
+            .await;
+        if let Err(e) = res {
+            warn!(session = s.id, "can't unsubscribe: {e}");
+            return send(conn, "451 4.3.0 Temporary server error, try again later").await;
+        }
+        info!(session = s.id, "list subscriber left by mail");
+        if rcpts.is_empty() {
+            return send(conn, "250 2.0.0 OK: unsubscribed").await;
+        }
+    }
     if too_big {
         let why = "the message is too big";
         log_refused(ctx, s, &mail_from, &rcpts, DeliveryStatus::Rejected, why).await;

@@ -41,6 +41,51 @@ pub struct Config {
     pub logs: LogsConfig,
     #[serde(default)]
     pub ai: AiConfig,
+    #[serde(default)]
+    pub lists: ListsConfig,
+}
+
+/// Mailing lists: how fast and how much they may send. List mail doesn't
+/// count toward the owner's own sending limits; these are its limits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListsConfig {
+    /// Messages each list sends a minute while a post goes out.
+    #[serde(default = "default_list_per_minute")]
+    pub per_minute: u32,
+    /// Messages each list may send in an hour.
+    #[serde(default = "default_list_per_hour")]
+    pub max_per_hour: u32,
+    /// Subscribers (confirmed or waiting) one list may have.
+    #[serde(default = "default_list_subscribers")]
+    pub max_subscribers: u32,
+    /// Lists one account may own.
+    #[serde(default = "default_lists_per_account")]
+    pub max_per_account: u32,
+}
+
+impl Default for ListsConfig {
+    fn default() -> Self {
+        ListsConfig {
+            per_minute: default_list_per_minute(),
+            max_per_hour: default_list_per_hour(),
+            max_subscribers: default_list_subscribers(),
+            max_per_account: default_lists_per_account(),
+        }
+    }
+}
+
+fn default_list_per_minute() -> u32 {
+    60
+}
+fn default_list_per_hour() -> u32 {
+    1000
+}
+fn default_list_subscribers() -> u32 {
+    10_000
+}
+fn default_lists_per_account() -> u32 {
+    5
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -708,6 +753,17 @@ impl Config {
         if let Some(o) = &self.web.oidc {
             o.validate()?;
         }
+        let l = &self.lists;
+        if !(1..=10_000).contains(&l.per_minute) {
+            return Err(ConfigError::Invalid(
+                "lists.per_minute must be between 1 and 10000".into(),
+            ));
+        }
+        if l.max_per_hour == 0 || l.max_subscribers == 0 || l.max_per_account == 0 {
+            return Err(ConfigError::Invalid(
+                "lists.max_per_hour, max_subscribers and max_per_account can't be 0".into(),
+            ));
+        }
         if self.limits.max_message_size < 1024 {
             return Err(ConfigError::Invalid(
                 "limits.max_message_size is too small".into(),
@@ -940,6 +996,18 @@ mod tests {
             let text = format!("{base}[web]\npublic_url = \"{bad}\"\n");
             assert!(Config::from_toml(&text).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn list_limits() {
+        let base = "[server]\nhostname = \"mail.x.org\"\n";
+        let cfg = Config::from_toml(base).unwrap();
+        assert_eq!((cfg.lists.per_minute, cfg.lists.max_per_hour), (60, 1000));
+        let cfg = Config::from_toml(&format!("{base}[lists]\nper_minute = 5\n")).unwrap();
+        assert_eq!(cfg.lists.per_minute, 5);
+        assert_eq!(cfg.lists.max_subscribers, 10_000);
+        assert!(Config::from_toml(&format!("{base}[lists]\nper_minute = 0\n")).is_err());
+        assert!(Config::from_toml(&format!("{base}[lists]\nmax_per_hour = 0\n")).is_err());
     }
 
     #[test]

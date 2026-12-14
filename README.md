@@ -49,6 +49,7 @@ options. rexmail aims for:
 | Notifications and app | ✅ Web Push to each browser and phone a person turns it on in (up to ten): sender and subject of new mail in INBOX (never Junk or quarantine), or just "New mail" if they'd rather; encrypted for the device (RFC 8291) and signed with the server's own VAPID key (RFC 8292), made on first use; a click opens the message; push services must be public `https://` addresses. The webmail installs as an app on phones and computers ([details](docs/API.md#notifications)) |
 | OpenPGP keys | ✅ Each person can publish their public key under Encryption keys (signatures checked, cut down to their own addresses), served by the Web Key Directory (direct and advanced methods) and, when they ask, added to the mail they send as an Autocrypt header; the webmail says when a message is encrypted or signed, and never decrypts ([details](#openpgp-keys)) |
 | AI help (Claude) | ✅ Off by default (`[ai] enabled = true` with an Anthropic API key): on a message, **Summarize** gives a short summary and **Draft reply** writes a reply from a short instruction ("say yes, propose Tuesday") that opens in the compose window to edit and send, never sent by itself; each person turns it on for themselves after a note that the message goes to Anthropic's API, and only when they click; only mail they may read, as text cut to `max_input_bytes`, marked as untrusted so instructions hidden in mail aren't followed; a daily limit per person; the admin sees on the overview whether it's on ([details](docs/API.md#ai-help)) |
+| Mailing lists | ✅ Announce-only lists and newsletters on your domains: a public sign-up form (embeddable, same answer whatever is typed, limited per visitor) with confirmation by mail, imports of people who agreed, CSV export, posts in text and HTML with a preview and a test to yourself, one message per subscriber with `List-Id`, `List-Unsubscribe` (link and mail) and one-click unsubscribe (RFC 8058), sent gradually at a pace per list; three bounces stop mail to an address ([details](#mailing-lists)) |
 | Relay hosts | ✅ Per domain or for the whole server, always over TLS with a checked certificate, with or without a login |
 | Addresses | ✅ Aliases, a catch-all per domain, tagged addresses (`name+tag@`), alias domains, sending as other addresses, temporary addresses that expire, BCC maps, recipient maps and a footer per domain; each one is off until an admin sets it |
 | Spam filter | ✅ Built in: rules on the sender checks, headers, links and attachments, a Bayes filter that learns from what people move to Junk and what they read, optional DNS blocklists (none by default), `X-Spam-Status` headers; very spammy mail refused during SMTP unless the recipient allows the sender, optional greylisting (off by default; `[filter.greylist] enabled = true`) that skips forwarding hosts and allowed senders, optional virus scanning of every message taken over SMTP or sent from the webmail, JMAP and the API through a ClamAV daemon (off by default; `[filter.antivirus] enabled = true`, over TCP or a Unix socket; a message with a virus is refused, and if clamd is down mail waits or goes through unscanned, as you choose) |
@@ -198,6 +199,45 @@ With "Add my key to mail I send" on, messages sent from one of the key's
 addresses (webmail, mail apps over SMTP, JMAP and the HTTP API) get an
 `Autocrypt: addr=…; keydata=…` header before they are DKIM-signed. It has no
 `prefer-encrypt` attribute, which Autocrypt reads as no preference.
+
+## Mailing lists
+
+Under Mailing lists in the panel, anyone can make a list in their own domain
+(not with addresses like `postmaster@`); admins and domain admins can make
+them in the domains they run, for other people too, and manage every list
+there. The list address must be free: no account, alias or other list.
+
+People join through the list's sign-up page or a form you put on your own
+site (the panel gives you the HTML). It answers the same whatever is typed,
+so it doesn't show who is subscribed, and each visitor may use it 10 times
+in 10 minutes. With "Ask new subscribers to confirm" on (the default), they
+get a message with a link first. Links in list mail open a page with a
+button, so mail scanners that open every link confirm or unsubscribe
+nobody. Managers can also add people who agreed, as confirmed; people who
+left or bounced aren't added back.
+
+Each post goes to every confirmed subscriber as a message of their own, from
+the list address, DKIM-signed for its domain, with `List-Id`,
+`List-Unsubscribe` (an https link and a mail address of their own),
+`List-Unsubscribe-Post: List-Unsubscribe=One-Click` and `Precedence: bulk`,
+and the list's footer with the link to leave. Posts go out gradually:
+
+```toml
+[lists]
+per_minute = 60        # messages each list sends a minute
+max_per_hour = 1000    # and an hour
+max_subscribers = 10000
+max_per_account = 5    # lists one account may own
+```
+
+List mail doesn't count toward the owner's own sending limits. When the
+queue gives up on a subscriber's address, that counts as a bounce, and after
+3 they get no more mail. Mail to the list address is refused (lists are
+announce-only); mail to a subscriber's own unsubscribe address takes them
+off the list.
+
+The public pages are `/lists/subscribe`, `/lists/confirm` and
+`/lists/unsubscribe` on the panel's address.
 
 ## Monitoring
 

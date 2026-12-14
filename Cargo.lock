@@ -3322,7 +3322,9 @@ dependencies = [
 name = "rexmail-store"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.4",
  "hex",
+ "hmac",
  "rexmail-metrics",
  "rusqlite",
  "sha1",

@@ -1151,3 +1151,59 @@ Content-Type: text/xml; name=report.xml\r\nContent-Disposition: attachment; file
     let inbox = e.store.mailbox(alice.id, "INBOX").unwrap().unwrap();
     assert_eq!(e.store.messages(inbox.id).unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn lists_are_announce_only_but_take_unsubscribes() {
+    let e = env();
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap()
+        .id;
+    let list = e
+        .store
+        .create_list(alice, "news@example.com", &Default::default(), 5)
+        .unwrap();
+    let subs: Vec<String> = vec!["reader@elsewhere.net".into()];
+    e.store.import_subscribers(list.id, &subs, 10).unwrap();
+    let sub = e.store.subscribers(list.id, "", None, 10, 0).unwrap()[0].id;
+    let leave = e
+        .store
+        .list_unsubscribe_address(&list.address, sub)
+        .unwrap();
+
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO elsewhere.net").await;
+    assert!(
+        c.cmd("MAIL FROM:<x@elsewhere.net>")
+            .await
+            .starts_with("250")
+    );
+    let r = c.cmd("RCPT TO:<news@example.com>").await;
+    assert!(r.starts_with("550") && r.contains("announce-only"), "{r}");
+    // A forged token unsubscribes nobody.
+    let forged = leave.replacen("-", "-0", 2);
+    c.cmd(&format!("RCPT TO:<{forged}>")).await;
+    assert_eq!(e.store.list_target(&forged).unwrap(), None);
+    assert!(
+        c.cmd(&format!("RCPT TO:<{leave}>"))
+            .await
+            .starts_with("250")
+    );
+    assert!(c.cmd("DATA").await.starts_with("354"));
+    let r = c.cmd("Subject: unsubscribe\r\n\r\nplease\r\n.").await;
+    assert!(r.starts_with("250"), "{r}");
+    assert_eq!(
+        e.store.subscriber(sub).unwrap().unwrap().status,
+        rexmail_store::SubscriberStatus::Unsubscribed
+    );
+    let refused = logged(&e.store);
+    assert!(refused.iter().any(|(_, s, to, why)| s == "rejected"
+        && to == "news@example.com"
+        && why == "announce-only list"));
+}

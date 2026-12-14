@@ -95,6 +95,8 @@ const MIGRATIONS: &[&str] = &[
     crate::openpgp::MIGRATION,
     // 26: help from Claude in the webmail.
     crate::ai::MIGRATION,
+    // 27: mailing lists and their posts.
+    crate::lists::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

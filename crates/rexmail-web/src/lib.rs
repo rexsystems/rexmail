@@ -35,6 +35,8 @@ mod forwarding;
 mod imapsync;
 mod jmap;
 mod limits;
+mod lists;
+mod lists_public;
 mod logs;
 mod mail;
 mod me;
@@ -113,6 +115,8 @@ pub struct WebContext {
     pub oidc: Option<Arc<oidc::Oidc>>,
     /// Help from Claude in the webmail; off unless configured.
     pub ai: Arc<Ai>,
+    /// Counts requests to the public list subscribe form.
+    list_limiter: lists_public::SubscribeLimiter,
 }
 
 /// Short-lived state between two steps of a login or a setup.
@@ -192,6 +196,7 @@ impl WebContext {
             logs: rexmail_config::LogsConfig::default(),
             oidc: None,
             ai: Arc::new(Ai::off()),
+            list_limiter: lists_public::SubscribeLimiter::default(),
         }
     }
 
@@ -334,6 +339,42 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/me/ai/summarize", post(ai::summarize))
         .route("/me/ai/draft", post(ai::draft))
         .route("/ai", get(ai::status))
+        .route("/me/lists", get(lists::list).post(lists::create))
+        .route(
+            "/me/lists/{id}",
+            get(lists::get_one)
+                .patch(lists::update)
+                .delete(lists::remove),
+        )
+        .route(
+            "/me/lists/{id}/subscribers",
+            get(lists::subscribers)
+                .post(lists::import)
+                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route(
+            "/me/lists/{id}/subscribers/{sub}",
+            delete(lists::remove_subscriber),
+        )
+        .route("/me/lists/{id}/subscribers.csv", get(lists::export))
+        .route(
+            "/me/lists/{id}/campaigns",
+            get(lists::campaigns)
+                .post(lists::send)
+                .layer(DefaultBodyLimit::max(LIST_POST_LIMIT)),
+        )
+        .route(
+            "/me/lists/{id}/campaigns/{campaign}/cancel",
+            post(lists::cancel),
+        )
+        .route(
+            "/me/lists/{id}/preview",
+            post(lists::preview).layer(DefaultBodyLimit::max(LIST_POST_LIMIT)),
+        )
+        .route(
+            "/me/lists/{id}/test",
+            post(lists::test).layer(DefaultBodyLimit::max(LIST_POST_LIMIT)),
+        )
         .route("/me/spam", get(spam::get_spam).put(spam::set_spam))
         .route("/me/spam/notify", put(spam::set_notify))
         .route("/me/spam/lists", post(spam::add_list))
@@ -517,6 +558,7 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .merge(jmap::routes())
         .merge(autoconfig::routes())
         .merge(openpgp::routes())
+        .merge(lists_public::routes())
         .fallback(dav::fallback)
         .with_state(ctx);
     // CalDAV and CardDAV: /dav/… and the two well-known addresses.
@@ -528,6 +570,8 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
 
 /// Largest BIMI request: a 32 KB logo, escaped in JSON.
 const BIMI_LIMIT: usize = 128 * 1024;
+/// Largest list post: its text and HTML as JSON.
+const LIST_POST_LIMIT: usize = 2 * 1024 * 1024;
 
 /// Largest compose request: attachments travel as base64 in JSON.
 const COMPOSE_LIMIT: usize = 36 * 1024 * 1024;

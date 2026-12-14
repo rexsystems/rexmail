@@ -40,6 +40,7 @@ import { AiPage } from "@/pages/ai";
 import { NotificationsPage } from "@/pages/notifications";
 import { WebhooksPage } from "@/pages/webhooks";
 import { EncryptionKeysPage } from "@/pages/encryption-keys";
+import { MailingListPage, MailingListsPage } from "@/pages/mailing-lists";
 import { SearchPage } from "@/pages/search";
 import { SecurityPage } from "@/pages/security";
 import { QuarantinePage, SpamAdminPage, SpamPage } from "@/pages/spam";
@@ -139,6 +140,8 @@ export function App() {
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="encryption-keys" element={<EncryptionKeysPage />} />
         <Route path="ai" element={<AiPage />} />
+        <Route path="mailing-lists" element={<MailingListsPage />} />
+        <Route path="mailing-lists/:id" element={<MailingListPage />} />
         <Route path="spam" element={<SpamPage />} />
         <Route path="quarantine" element={<QuarantinePage />} />
         <Route path="*" element={<Navigate to={home} replace />} />
