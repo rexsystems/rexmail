@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, ApiError, type Me } from "@/lib/api";
+import { turnOff } from "@/lib/push";
 
 /** Whether the signed-in account runs the whole server, not just some
  * domains. */
@@ -30,6 +31,8 @@ export function useSignOut() {
   const client = useQueryClient();
   return async () => {
     try {
+      // A shared computer shouldn't keep showing this person's mail.
+      await turnOff().catch(() => {});
       await api.post("/auth/logout");
     } finally {
       client.clear();

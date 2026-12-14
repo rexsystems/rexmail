@@ -205,3 +205,35 @@ secret and `POST /api/me/webhooks/{id}/test`. Adding and changing take
 `url`, `description`, `active` (changes only), `include_junk`,
 `include_body` and `events`, a list of the event names above with at least
 one in it; the list answer names them all in `events`.
+
+## Notifications
+
+People turn on new-mail notifications per browser under **Notifications** in
+the panel (up to ten browsers or phones each). The webmail is also an
+installable app (a web app manifest and a service worker at `/sw.js`); on an
+iPhone or iPad, notifications need it added to the Home Screen.
+
+When a message is filed in someone's INBOX (not Junk, never quarantined
+mail), each of their browsers gets a Web Push message (RFC 8030):
+
+- The body is encrypted for that browser with the `aes128gcm` content
+  coding (RFC 8291), so the push service (Google, Mozilla, Apple or
+  Microsoft) can't read it. Decrypted, it is small JSON:
+  `{"from": "Ana Pop", "subject": "Lunch?", "mailbox_id": 3, "uid": 42}`,
+  or only `{"mailbox_id": 3, "uid": 42}` for people who chose to hide the
+  sender and subject on their lock screen.
+- Requests carry `TTL: 86400`, `Urgency: normal` and a VAPID
+  `Authorization` header (RFC 8292): an ES256 JWT for the push service's
+  origin, valid for 12 hours, whose `sub` is the server's public address.
+  The key pair is made on first use and kept in the database.
+- A push service answering 404 or 410 means the browser is gone: it is
+  forgotten. 429 and 5xx answers are tried again after 30 seconds, 2 and 10
+  minutes. Push service addresses must be `https://` and public, under the
+  same rules as webhooks, and redirects are not followed.
+
+The panel's API: `GET /api/me/push` (devices, settings and the public key
+for `applicationServerKey`), `GET /api/me/push/key`, `POST /api/me/push`
+with what `PushSubscription.toJSON()` gives, `DELETE /api/me/push` with
+`{"endpoint": …}` for this browser, `DELETE /api/me/push/{id}` for another
+device, `PUT /api/me/push/settings` with `{"hide_content": true}` and
+`POST /api/me/push/test`.

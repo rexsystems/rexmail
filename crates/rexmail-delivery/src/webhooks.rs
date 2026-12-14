@@ -118,16 +118,43 @@ pub fn is_public(ip: IpAddr) -> bool {
 }
 
 /// Where a webhook's posts go: its address with the IPs it may use.
-struct Target {
-    url: reqwest::Url,
+/// Web Push uses the same rules for push services.
+pub(crate) struct Target {
+    pub(crate) url: reqwest::Url,
     /// The name and the addresses to pin it to; `None` for an IP address.
     pin: Option<(String, Vec<SocketAddr>)>,
+}
+
+impl Target {
+    /// A client that only connects to the checked addresses and never
+    /// follows a redirect.
+    pub(crate) fn client(&self, user_agent: &str) -> Result<reqwest::Client, String> {
+        self.client_with(TIMEOUT, user_agent)
+    }
+
+    /// [`Target::client`] with its own time limit for a whole request.
+    pub(crate) fn client_with(
+        &self,
+        timeout: Duration,
+        user_agent: &str,
+    ) -> Result<reqwest::Client, String> {
+        let mut b = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .connect_timeout(LOOKUP_TIMEOUT)
+            .no_proxy()
+            .user_agent(user_agent);
+        if let Some((name, addrs)) = &self.pin {
+            b = b.resolve_to_addrs(name, addrs);
+        }
+        b.build().map_err(|e| format!("can't make a client: {e}"))
+    }
 }
 
 /// Checks a webhook's address and looks it up. Without `private_ok`, an
 /// address that is (or whose name points) anywhere but the public
 /// internet is refused.
-async fn target(url: &str, private_ok: bool) -> Result<Target, String> {
+pub(crate) async fn target(url: &str, private_ok: bool) -> Result<Target, String> {
     let url = reqwest::Url::parse(url).map_err(|e| format!("the address isn't valid: {e}"))?;
     match url.scheme() {
         "https" => {}
@@ -162,7 +189,7 @@ async fn target(url: &str, private_ok: bool) -> Result<Target, String> {
     // network is refused, not just filtered.
     if !private_ok && addrs.iter().any(|a| !is_public(a.ip())) {
         return Err(format!(
-            "{} points to a private or local address; only an admin's webhooks may",
+            "{} points to a private or local address",
             url.host_str().unwrap_or_default()
         ));
     }
@@ -181,16 +208,7 @@ pub async fn safe_client(
     user_agent: &str,
 ) -> Result<(reqwest::Client, reqwest::Url), String> {
     let t = target(url, private_ok).await?;
-    let mut b = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .connect_timeout(LOOKUP_TIMEOUT)
-        .no_proxy()
-        .user_agent(user_agent);
-    if let Some((name, addrs)) = &t.pin {
-        b = b.resolve_to_addrs(name, addrs);
-    }
-    let client = b.build().map_err(|e| format!("can't make a client: {e}"))?;
+    let client = t.client_with(timeout, user_agent)?;
     Ok((client, t.url))
 }
 
@@ -212,7 +230,19 @@ pub async fn read_limited(mut res: reqwest::Response, max: usize) -> Result<Vec<
 /// Checks that a webhook's address can be used by its owner, for the
 /// panel to say so before saving it.
 pub async fn check_url(url: &str, private_ok: bool) -> Result<(), String> {
-    target(url, private_ok).await.map(|_| ())
+    target(url, private_ok)
+        .await
+        .map(|_| ())
+        .map_err(admin_note)
+}
+
+/// Says who may use private addresses, when that is what went wrong.
+fn admin_note(e: String) -> String {
+    if e.contains("private or local") {
+        format!("{e}; only an admin's webhooks may")
+    } else {
+        e
+    }
 }
 
 /// Posts one event. `Ok` holds what the webhook answered, like
@@ -225,15 +255,10 @@ pub async fn post(
     body: &str,
     private_ok: bool,
 ) -> Result<String, String> {
-    let (client, url) = safe_client(
-        url,
-        private_ok,
-        TIMEOUT,
-        concat!("rexmail-webhooks/", env!("CARGO_PKG_VERSION")),
-    )
-    .await?;
+    let t = target(url, private_ok).await.map_err(admin_note)?;
+    let client = t.client(concat!("rexmail-webhooks/", env!("CARGO_PKG_VERSION")))?;
     let res = client
-        .post(url)
+        .post(t.url)
         .header("content-type", "application/json")
         .header("x-rexmail-event", event)
         .header("x-rexmail-delivery", delivery)

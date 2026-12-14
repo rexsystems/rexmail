@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlarmClockIcon,
+  BellIcon,
   CalendarDaysIcon,
   CalendarClockIcon,
   ClockFadingIcon,
@@ -69,6 +70,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { api, type Me } from "@/lib/api";
 import { bytes } from "@/lib/format";
 import { type Folder, folderLabel, type Role, useFolders } from "@/lib/mail";
+import { useNotificationClicks } from "@/lib/push";
 import { useSignOut } from "@/lib/session";
 import { useScheduled } from "@/pages/scheduled";
 import { cn } from "@/lib/utils";
@@ -519,6 +521,10 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
           <ForwardIcon className="size-4 opacity-70" />
           Forwarding and filters
         </NavLink>
+        <NavLink to="/notifications" onClick={onNavigate} className={linkClass}>
+          <BellIcon className="size-4 opacity-70" />
+          Notifications
+        </NavLink>
         <NavLink to="/webhooks" onClick={onNavigate} className={linkClass}>
           <WebhookIcon className="size-4 opacity-70" />
           Webhooks
@@ -570,6 +576,7 @@ export function Layout({ me }: { me: Me }) {
 }
 
 function Shell({ me }: { me: Me }) {
+  useNotificationClicks();
   const [open, setOpen] = useState(false);
   const search = useSearch();
   const mail = useLocation().pathname.startsWith("/mail");

@@ -3109,10 +3109,14 @@ dependencies = [
 name = "rexmail-delivery"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
+ "base64 0.23.1",
+ "getrandom 0.4.4",
  "hex",
  "hmac",
  "jiff 1.1.1",
  "mail-parser 1.0.4",
+ "p256",
  "reqwest",
  "rexmail-auth",
  "rexmail-filter",
@@ -3357,6 +3361,7 @@ dependencies = [
  "hyper-util",
  "mail-builder 2.0.1",
  "mail-parser 1.0.4",
+ "p256",
  "qrcode",
  "reqwest",
  "rexmail-acme",

@@ -402,6 +402,11 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
     let delivery = Arc::new(rexmail_delivery::Delivery {
         // Mail sent from the webmail and the APIs is scanned like SMTP's.
         antivirus: virus_scan.clone(),
+        // Push services may reach the server's admins through its pages
+        // (RFC 8292 wants an https: or mailto: address).
+        push_contact: Some(config.web.url(&config.server.hostname))
+            .filter(|u| u.starts_with("https://"))
+            .unwrap_or_else(|| format!("mailto:postmaster@{}", config.server.hostname)),
         ..rexmail_delivery::Delivery::new(store.clone(), &config.server.hostname)
     });
     let queue_wake = delivery.queue_wake.clone();
@@ -621,6 +626,7 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
     tokio::spawn(maintenance(store.clone(), config.logs.clone()));
     tokio::spawn(delivery.clone().send_later_loop());
     tokio::spawn(delivery.clone().webhook_loop());
+    tokio::spawn(delivery.clone().push_loop());
     if config.filter.spam {
         tokio::spawn(rexmail_filter::housekeeping(
             store.clone(),

@@ -12,10 +12,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+aes-gcm = "0.11.1"
+base64 = "0.23.1"
+getrandom = "0.4.4"
 hex = "0.4.3"
 hmac = "0.13.0"
 jiff = { version = "1.1.1", features = ["tzdb-bundle-always"] }
 mail-parser = "1.0.4"
+p256 = { version = "0.14.0", features = ["ecdh"] }
 rexmail-filter = { version = "0.1.0", path = "../rexmail-filter" }
 rexmail-mailauth = { version = "0.1.0", path = "../rexmail-mailauth" }
 rexmail-rules = { version = "0.1.0", path = "../rexmail-rules" }

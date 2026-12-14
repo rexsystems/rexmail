@@ -24,6 +24,7 @@ use tracing::{info, warn};
 mod addressing;
 mod booking;
 mod later;
+pub mod push;
 pub mod webhooks;
 
 pub use addressing::{add_footer, tag_subject};
@@ -44,6 +45,14 @@ pub struct Delivery {
     pub antivirus: Option<Antivirus>,
     /// Wakes the webhook runner when new posts are waiting.
     pub webhook_wake: Arc<Notify>,
+    /// Wakes the Web Push runner when notifications are waiting.
+    pub push_wake: Arc<Notify>,
+    /// Who push services can reach about this server's notifications
+    /// (the VAPID `sub`): a `mailto:` or `https:` address.
+    pub push_contact: String,
+    /// Lets notifications go to plain http and private addresses. Only
+    /// for tests, which run push services on this machine.
+    pub push_private_ok: bool,
 }
 
 /// Virus scanning settings.
@@ -235,6 +244,9 @@ impl Delivery {
             queue_wake: Arc::new(Notify::new()),
             antivirus: None,
             webhook_wake: Arc::new(Notify::new()),
+            push_wake: Arc::new(Notify::new()),
+            push_contact: format!("mailto:postmaster@{hostname}"),
+            push_private_ok: false,
         }
     }
 
@@ -688,6 +700,8 @@ impl Delivery {
             },
         );
         let mut folders: Vec<String> = Vec::new();
+        // Where the INBOX copy went, for notifications.
+        let mut inbox_copy: Option<(i64, u32)> = None;
         for f in &plan.keep {
             let mailbox = match &f.folder {
                 None if junk => st.mailbox(account_id, "Junk")?,
@@ -712,8 +726,17 @@ impl Delivery {
                     .mailbox(account_id, "INBOX")?
                     .ok_or_else(|| StoreError::NotFound("INBOX".into()))?,
             };
-            st.append(mailbox.id, blob, size, now(), &f.flags)?;
+            let uid = st.append(mailbox.id, blob, size, now(), &f.flags)?;
+            if mailbox.name == "INBOX" && inbox_copy.is_none() {
+                inbox_copy = Some((mailbox.id, uid));
+            }
             folders.push(mailbox.name);
+        }
+        // Spam never buzzes a phone, even when a rule kept it in INBOX.
+        if let Some((mailbox_id, uid)) = inbox_copy
+            && !junk
+        {
+            self.queue_push(st, account_id, local, mailbox_id, uid);
         }
         if let Some(first) = folders.first() {
             self.queue_webhooks(

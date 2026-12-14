@@ -37,6 +37,7 @@ mod mail;
 mod me;
 mod monitor;
 pub mod oidc;
+mod push;
 mod resources;
 mod rules;
 mod search;
@@ -302,6 +303,16 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         )
         .route("/me/webhooks/{id}/secret", post(webhooks::new_secret_for))
         .route("/me/webhooks/{id}/test", post(webhooks::test))
+        .route(
+            "/me/push",
+            get(push::get)
+                .post(push::subscribe)
+                .delete(push::unsubscribe),
+        )
+        .route("/me/push/key", get(push::key))
+        .route("/me/push/settings", put(push::set_settings))
+        .route("/me/push/test", post(push::test))
+        .route("/me/push/{id}", delete(push::remove))
         .route("/me/spam", get(spam::get_spam).put(spam::set_spam))
         .route("/me/spam/notify", put(spam::set_notify))
         .route("/me/spam/lists", post(spam::add_list))
