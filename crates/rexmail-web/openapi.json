@@ -979,7 +979,7 @@
             "apiKey": []
           }
         ],
-        "description": "The records the domain needs, and whether DNS has them now: `ok`, `missing`, `different`, or `unknown` when DNS can't be asked.",
+        "description": "The records the domain needs, and whether DNS has them now: `ok`, `missing`, `different`, or `unknown` when DNS can't be asked. `warnings` lists what keeps a record from working, like a DMARC policy too weak for the domain's BIMI logo.",
         "parameters": [
           {
             "name": "name",
@@ -1009,7 +1009,8 @@
                       "why": "",
                       "now": []
                     }
-                  ]
+                  ],
+                  "warnings": []
                 }
               }
             }
@@ -1293,6 +1294,177 @@
               "application/json": {
                 "example": {
                   "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/domains/{name}/bimi": {
+      "get": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "See a domain's BIMI logo",
+        "operationId": "get_domains_name_bimi",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "`logo` is `uploaded`, `url` or null. `record` is the TXT record to publish; the domain's DNS records list it too.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "domain": "example.com",
+                  "logo": "uploaded",
+                  "logo_url": "https://mail.example.com/.well-known/bimi/example.com.svg",
+                  "svg_size": 2048,
+                  "vmc_url": "",
+                  "updated_at": 1767225600,
+                  "record": {
+                    "kind": "TXT",
+                    "name": "default._bimi.example.com",
+                    "content": "v=BIMI1; l=https://mail.example.com/.well-known/bimi/example.com.svg; a="
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "Set a domain's BIMI logo",
+        "operationId": "put_domains_name_bimi",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Give `logo_svg` to upload a logo, served at `/.well-known/bimi/<domain>.svg` on the panel, or `logo_url` for one elsewhere; fields left out stay. An uploaded logo must be SVG of at most 32 KB with a `<title>`, and is refused with scripts, event handlers, `<image>`, `<foreignObject>`, links, animation, a DOCTYPE or references to other files. It isn't checked against all of SVG Tiny PS; `warnings` says when it doesn't even claim to be.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "logo_svg": {
+                    "type": "string",
+                    "description": "The logo's SVG text."
+                  },
+                  "logo_url": {
+                    "type": "string",
+                    "description": "An https:// address of the logo elsewhere."
+                  },
+                  "vmc_url": {
+                    "type": "string",
+                    "description": "An https:// address of the VMC or CMC certificate. Empty for none."
+                  }
+                }
+              },
+              "example": {
+                "logo_url": "https://cdn.example.com/brand/logo.svg",
+                "vmc_url": "https://cdn.example.com/brand/vmc.pem"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "domain": "example.com",
+                  "logo": "uploaded",
+                  "logo_url": "https://mail.example.com/.well-known/bimi/example.com.svg",
+                  "svg_size": 2048,
+                  "vmc_url": "",
+                  "updated_at": 1767225600,
+                  "record": {
+                    "kind": "TXT",
+                    "name": "default._bimi.example.com",
+                    "content": "v=BIMI1; l=https://mail.example.com/.well-known/bimi/example.com.svg; a="
+                  },
+                  "warnings": []
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Domains"
+        ],
+        "summary": "Remove a domain's BIMI logo",
+        "operationId": "delete_domains_name_bimi",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "domain": "example.com",
+                  "logo": null,
+                  "logo_url": null,
+                  "vmc_url": "",
+                  "record": null
                 }
               }
             }

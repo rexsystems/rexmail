@@ -26,6 +26,7 @@ mod assets;
 mod auth;
 mod autoconfig;
 mod backups;
+mod bimi;
 mod dav;
 mod dmarc;
 mod error;
@@ -350,6 +351,13 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             "/domains/{name}/dmarc",
             get(dmarc::get_settings).put(dmarc::set_settings),
         )
+        .route(
+            "/domains/{name}/bimi",
+            get(bimi::get_settings)
+                .put(bimi::set_settings)
+                .delete(bimi::remove)
+                .layer(DefaultBodyLimit::max(BIMI_LIMIT)),
+        )
         .route("/dmarc/summary", get(dmarc::summary))
         .route("/dmarc/reports", get(dmarc::reports))
         .route("/dmarc/reports/{id}", get(dmarc::report))
@@ -486,6 +494,7 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
     let mut app = Router::new()
         .nest("/api", api)
         .route("/healthz", get(monitor::panel_health))
+        .route("/.well-known/bimi/{file}", get(bimi::logo))
         .merge(jmap::routes())
         .merge(autoconfig::routes())
         .fallback(dav::fallback)
@@ -496,6 +505,9 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
     }
     app.layer(middleware::from_fn(security_headers))
 }
+
+/// Largest BIMI request: a 32 KB logo, escaped in JSON.
+const BIMI_LIMIT: usize = 128 * 1024;
 
 /// Largest compose request: attachments travel as base64 in JSON.
 const COMPOSE_LIMIT: usize = 36 * 1024 * 1024;

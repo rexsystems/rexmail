@@ -6,9 +6,9 @@
 //! SPF record goes ahead; anything that would replace a record pointing
 //! elsewhere is marked so the owner confirms it first.
 
-use crate::records::{Record, dmarc_rua, merge_dmarc_rua, merge_spf};
+use crate::records::{Record, bimi_record, dmarc_rua, merge_dmarc_rua, merge_spf};
 use rexmail_autoconfig::Services;
-use rexmail_store::DkimKeyRecord;
+use rexmail_store::{Bimi, DkimKeyRecord};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +79,22 @@ pub struct Wanted<'a> {
     pub ipv6: Option<Ipv6Addr>,
     /// What mail apps can connect to.
     pub services: &'a Services,
+    /// The BIMI logo's and certificate's addresses, when the domain has
+    /// a logo.
+    pub bimi: Option<(&'a str, &'a str)>,
+}
+
+/// Where a domain's BIMI logo is: its address elsewhere, or for an
+/// uploaded one the panel's `/.well-known/bimi/<domain>.svg`. `None` when
+/// the panel isn't on HTTPS, as BIMI logos must be.
+pub fn bimi_logo_url(b: &Bimi, public_url: &str, domain: &str) -> Option<String> {
+    if b.svg.is_none() {
+        return (!b.logo_url.is_empty()).then(|| b.logo_url.clone());
+    }
+    let base = public_url.trim_end_matches('/');
+    base.to_ascii_lowercase()
+        .starts_with("https://")
+        .then(|| format!("{base}/.well-known/bimi/{domain}.svg"))
 }
 
 /// The records the domain needs, in the order they are shown.
@@ -101,6 +117,9 @@ pub fn wanted_records(w: &Wanted<'_>) -> Vec<Record> {
             rec.content = format!("{}; rua=mailto:{addr}", rec.content);
         }
         out.push(rec);
+    }
+    if let Some((logo, certificate)) = w.bimi {
+        out.push(bimi_record(w.domain, logo, certificate));
     }
     out.extend(discovery_records(w.domain, w.services));
     out
@@ -303,6 +322,24 @@ fn plan_one(want: &Record, existing: &[Record]) -> Change {
                 },
             }
         }
+        "TXT" if want.is_bimi() => {
+            let bimi: Vec<Record> = of_kind("TXT").into_iter().filter(Record::is_bimi).collect();
+            if bimi.len() == 1 && bimi[0].same_value(want) {
+                Change::keep(want.clone(), "the logo is already published")
+            } else if bimi.is_empty() {
+                Change::create(
+                    want.clone(),
+                    "shows the domain's logo in mail apps that support BIMI",
+                )
+            } else {
+                Change::update(
+                    want.clone(),
+                    bimi,
+                    "a different BIMI logo is published under this name",
+                    true,
+                )
+            }
+        }
         "TXT" => {
             let txt = of_kind("TXT");
             if txt.iter().any(|r| r.same_value(want)) {
@@ -472,6 +509,47 @@ mod tests {
     }
 
     #[test]
+    fn bimi_logos_are_found() {
+        let up = Bimi {
+            svg: Some("<svg/>".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            bimi_logo_url(&up, "https://mail.x.org/", "x.org").as_deref(),
+            Some("https://mail.x.org/.well-known/bimi/x.org.svg")
+        );
+        assert_eq!(bimi_logo_url(&up, "http://mail.x.org", "x.org"), None);
+        let away = Bimi {
+            logo_url: "https://cdn.x.org/l.svg".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            bimi_logo_url(&away, "http://mail.x.org", "x.org").as_deref(),
+            Some("https://cdn.x.org/l.svg")
+        );
+    }
+
+    #[test]
+    fn bimi_records_are_planned() {
+        let want = bimi_record("x.org", "https://a.x.org/l.svg", "");
+        assert_eq!(plan_one(&want, &[]).kind, ChangeKind::Create);
+        let same = Record::new(
+            "TXT",
+            "default._bimi.x.org",
+            "v=BIMI1; l=https://a.x.org/l.svg; a=",
+        );
+        assert_eq!(plan_one(&want, &[same]).kind, ChangeKind::Keep);
+        let other = Record::new(
+            "TXT",
+            "default._bimi.x.org",
+            "v=BIMI1; l=https://cdn.example/l.svg",
+        );
+        let c = plan_one(&want, std::slice::from_ref(&other));
+        assert_eq!((c.kind, c.needs_confirmation), (ChangeKind::Update, true));
+        assert_eq!(c.old, vec![other]);
+    }
+
+    #[test]
     fn existing_dmarc_is_respected() {
         let want = Record::new("TXT", "_dmarc.x.org", "v=DMARC1; p=none");
         let mine = Record::new("TXT", "_dmarc.x.org", "v=DMARC1; p=reject");
@@ -516,13 +594,18 @@ mod tests {
             ipv4: Some(Ipv4Addr::new(203, 0, 113, 5)),
             ipv6: Some("2001:db8::5".parse().unwrap()),
             services: &services(),
+            bimi: Some(("https://mail.x.org/.well-known/bimi/x.org.svg", "")),
         });
         let kinds: Vec<_> = recs
             .iter()
             .filter(|r| !r.is_discovery())
             .map(|r| r.kind.as_str())
             .collect();
-        assert_eq!(kinds, ["A", "AAAA", "MX", "TXT", "TXT", "TXT"]);
+        assert_eq!(kinds, ["A", "AAAA", "MX", "TXT", "TXT", "TXT", "TXT"]);
+        assert!(
+            recs.iter()
+                .any(|r| r.is_bimi() && r.name == "default._bimi.x.org")
+        );
         let dmarc = recs.iter().find(|r| r.is_dmarc()).unwrap();
         assert!(dmarc.content.ends_with("rua=mailto:admin@x.org"));
     }

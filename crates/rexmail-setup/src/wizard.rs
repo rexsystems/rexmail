@@ -327,6 +327,12 @@ pub async fn run(args: SetupArgs, config_path: &Path) -> Result<()> {
     let reports = store
         .dmarc_report_address(&domain)?
         .unwrap_or_else(|| admin.clone());
+    // A logo set in the panel is published too.
+    let bimi = match store.bimi(&domain)? {
+        Some(b) => plan::bimi_logo_url(&b, &config.web.url(&hostname), &domain)
+            .map(|logo| (logo, b.vmc_url)),
+        None => None,
+    };
     let wanted = plan::wanted_records(&Wanted {
         domain: &domain,
         hostname: &hostname,
@@ -335,6 +341,9 @@ pub async fn run(args: SetupArgs, config_path: &Path) -> Result<()> {
         ipv4: outside.ipv4,
         ipv6: outside.ipv6,
         services: &Services::from_config(&config),
+        bimi: bimi
+            .as_ref()
+            .map(|(logo, certificate)| (logo.as_str(), certificate.as_str())),
     });
     let mode = match args.dns {
         DnsMode::Auto => {

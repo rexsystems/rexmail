@@ -102,6 +102,43 @@ curl -X PUT https://mail.example.com/api/domains/example.com/dmarc \
 - Reports are removed `dmarc_report_days` (in `[logs]`, 180 by default; 0
   keeps them) after the time they cover ends.
 
+## BIMI logos
+
+BIMI lets mail apps show a domain's logo next to its mail. Set it under
+**Domains → the domain** in the panel or with `PUT /api/domains/{name}/bimi`:
+
+```sh
+# Upload a logo, served at https://<panel>/.well-known/bimi/example.com.svg
+jq -Rs '{logo_svg: .}' logo.svg | curl -X PUT \
+  https://mail.example.com/api/domains/example.com/bimi \
+  -H "Authorization: Bearer $REXMAIL_KEY" \
+  -H "Content-Type: application/json" --data-binary @-
+
+# Or point at one elsewhere, with a mark certificate
+curl -X PUT https://mail.example.com/api/domains/example.com/bimi \
+  -H "Authorization: Bearer $REXMAIL_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"logo_url": "https://cdn.example.com/logo.svg", "vmc_url": "https://cdn.example.com/vmc.pem"}'
+```
+
+- The domain's DNS records (the panel page, `GET /api/domains/{name}/dns`
+  and the setup wizard, which can publish it at Cloudflare) then include
+  `default._bimi.<domain> TXT "v=BIMI1; l=<logo>; a=<certificate or empty>"`.
+- An uploaded logo must be SVG, at most 32 KB, with a `<title>` right
+  under `<svg>`. Scripts, `on…` event handlers, `<image>`,
+  `<foreignObject>`, `<a>`, animation, a DOCTYPE, and links or `url()`
+  pointing outside the file are refused. That is a safety check, not a check
+  of the whole SVG Tiny Portable/Secure profile BIMI asks for: export the
+  logo as "SVG Tiny PS" from your design tool, and a logo without
+  `baseProfile="tiny-ps"` gets a warning. The logo is served with a
+  sandboxing `Content-Security-Policy`, so opening it runs nothing.
+- Uploaded logos need the panel on an `https://` address
+  (`[web] public_url`); logos elsewhere and certificates must be `https://`.
+- Mail apps show the logo only when the domain's DMARC policy is
+  `p=quarantine` or `p=reject` with `pct=100` (and `sp`, if set, the
+  same). The DNS answer's `warnings` says when the published policy isn't.
+- Domain admins set their own domains' logos. `DELETE` removes it.
+
 ## Answers and errors
 
 Requests and answers are JSON. Times are Unix times in seconds and sizes are

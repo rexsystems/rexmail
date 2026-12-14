@@ -86,6 +86,10 @@ impl Record {
         self.kind == "TXT" && starts_with_tag(&self.content, "v=DMARC1")
     }
 
+    pub fn is_bimi(&self) -> bool {
+        self.kind == "TXT" && starts_with_tag(&self.content, "v=BIMI1")
+    }
+
     /// The value as it goes to the provider: TXT text is quoted and split
     /// into strings of at most 255 bytes, as DNS requires.
     pub fn wire_content(&self) -> String {
@@ -203,6 +207,54 @@ pub fn merge_spf(existing: &str) -> Option<String> {
     Some(out.join(" "))
 }
 
+/// The BIMI record of a domain: where its logo is and, if it has one, its
+/// mark certificate. An empty `a=` says there is none.
+pub fn bimi_record(domain: &str, logo: &str, certificate: &str) -> Record {
+    Record::new(
+        "TXT",
+        &format!("default._bimi.{domain}"),
+        &format!("v=BIMI1; l={logo}; a={certificate}"),
+    )
+}
+
+/// The value of one tag of a `tag=value; ...` record, without case.
+fn tag<'a>(content: &'a str, name: &str) -> Option<&'a str> {
+    content.split(';').find_map(|t| {
+        let (k, v) = t.split_once('=')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+/// Why a DMARC record keeps a domain's BIMI logo from showing, if it
+/// does: mail apps only show it when failing mail is quarantined or
+/// rejected, all of it (`pct=100`), subdomains included.
+pub fn bimi_dmarc_problem(dmarc: Option<&str>) -> Option<String> {
+    let Some(dmarc) = dmarc else {
+        return Some("the domain has no DMARC record; BIMI needs p=quarantine or p=reject".into());
+    };
+    let strict = |p: &str| p.eq_ignore_ascii_case("quarantine") || p.eq_ignore_ascii_case("reject");
+    let p = tag(dmarc, "p").unwrap_or("none");
+    if !strict(p) {
+        return Some(format!(
+            "the DMARC policy is p={p}; mail apps show the BIMI logo only with p=quarantine or p=reject"
+        ));
+    }
+    if let Some(sp) = tag(dmarc, "sp")
+        && !strict(sp)
+    {
+        return Some(format!(
+            "the DMARC policy for subdomains is sp={sp}; BIMI needs quarantine or reject there too"
+        ));
+    }
+    match tag(dmarc, "pct").map(str::parse::<u8>) {
+        None | Some(Ok(100)) => None,
+        Some(_) => Some(
+            "the DMARC policy covers only part of the mail (pct below 100); BIMI needs pct=100"
+                .into(),
+        ),
+    }
+}
+
 /// The address in a wanted DMARC record's `rua=mailto:` tag, if any.
 pub fn dmarc_rua(content: &str) -> Option<&str> {
     content.split(';').find_map(|t| {
@@ -257,6 +309,34 @@ pub fn merge_dmarc_rua(existing: &str, address: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bimi_records_and_their_dmarc_needs() {
+        let r = bimi_record("x.org", "https://mail.x.org/.well-known/bimi/x.org.svg", "");
+        assert!(r.is_bimi() && !r.is_dmarc());
+        assert_eq!(r.name, "default._bimi.x.org");
+        assert_eq!(
+            r.content,
+            "v=BIMI1; l=https://mail.x.org/.well-known/bimi/x.org.svg; a="
+        );
+        assert!(bimi_dmarc_problem(None).is_some());
+        for bad in [
+            "v=DMARC1; p=none",
+            "v=DMARC1",
+            "v=DMARC1; p=reject; pct=50",
+            "v=DMARC1; p=quarantine; sp=none",
+            "v=DMARC1; p=reject; pct=lots",
+        ] {
+            assert!(bimi_dmarc_problem(Some(bad)).is_some(), "{bad}");
+        }
+        for good in [
+            "v=DMARC1; p=reject",
+            "v=DMARC1;p=Quarantine;pct=100;rua=mailto:d@x.org",
+            "v=DMARC1; p=reject; sp=quarantine",
+        ] {
+            assert_eq!(bimi_dmarc_problem(Some(good)), None, "{good}");
+        }
+    }
 
     #[test]
     fn dmarc_report_addresses_are_added() {

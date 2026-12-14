@@ -10,6 +10,7 @@ mod admin;
 mod apikeys;
 mod apppass;
 mod autoreply;
+mod bimi;
 mod blob;
 mod delegation;
 mod dmarc_reports;
@@ -37,6 +38,7 @@ pub use admin::{AccountInfo, Alias, AuditEntry, DomainInfo, Passkey, Role, WebSe
 pub use apikeys::{ApiKey, RelayHost, Scope, api_key_hash, check_networks, ip_in};
 pub use apppass::{AppPassword, Protocol, app_password_hash};
 pub use autoreply::{AutoReply, MAX_AUTO_REPLIES, MAX_TEMPLATES, ReplyTemplate};
+pub use bimi::{Bimi, MAX_BIMI_SVG, MAX_BIMI_URL, check_bimi_url};
 pub use blob::{BlobId, BlobStore};
 pub use delegation::{Booking, BookingOutcome, Resource, ResourceBooking, ResourceKind};
 pub use dmarc_reports::{

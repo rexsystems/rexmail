@@ -149,6 +149,8 @@ export interface DomainDns {
   domain: string;
   checked: boolean;
   records: DnsRecord[];
+  /** What keeps a record from working, like a DMARC policy too weak for BIMI. */
+  warnings: string[];
 }
 
 export interface Account {

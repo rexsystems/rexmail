@@ -1,11 +1,15 @@
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeftIcon, RefreshCwIcon } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeftIcon, RefreshCwIcon, Trash2Icon, TriangleAlertIcon, UploadIcon } from "lucide-react";
+import { useRef, useState } from "react";
 import { Link, useParams } from "react-router";
+import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
-import { PageHeader } from "@/components/page";
+import { Mono, PageHeader, Section } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, type DnsRecord, type DomainDns, type RecordStatus } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -61,6 +65,164 @@ function RecordRow({ record, domain }: { record: DnsRecord; domain: string }) {
   );
 }
 
+interface Bimi {
+  domain: string;
+  logo: "uploaded" | "url" | null;
+  logo_url: string | null;
+  svg_size?: number;
+  vmc_url: string;
+  updated_at?: number;
+  record: { kind: string; name: string; content: string } | null;
+  warnings?: string[];
+}
+
+/** The domain's brand logo for mail apps that show one (BIMI). */
+function BimiSection({ domain }: { domain: string }) {
+  const client = useQueryClient();
+  const path = `/domains/${encodeURIComponent(domain)}/bimi`;
+  const bimi = useQuery({ queryKey: ["bimi", domain], queryFn: () => api.get<Bimi>(path) });
+  const [logoUrl, setLogoUrl] = useState<string | null>(null);
+  const [vmcUrl, setVmcUrl] = useState<string | null>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const done = (b: Bimi) => {
+    client.setQueryData(["bimi", domain], b);
+    client.invalidateQueries({ queryKey: ["dns", domain] });
+    setLogoUrl(null);
+    setVmcUrl(null);
+    for (const w of b.warnings ?? []) toast.warning(w);
+  };
+  const save = useMutation({
+    mutationFn: (body: { logo_svg?: string; logo_url?: string; vmc_url?: string }) => api.put<Bimi>(path, body),
+    onSuccess: (b) => {
+      done(b);
+      toast.success("Logo saved");
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const remove = useMutation({
+    mutationFn: () => api.del<Bimi>(path),
+    onSuccess: (b) => {
+      done(b);
+      toast.success("Logo removed");
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const upload = async (f: File) => {
+    if (f.size > 32 * 1024) {
+      toast.error("The logo is larger than 32 KB");
+      return;
+    }
+    save.mutate({ logo_svg: await f.text() });
+  };
+  const b = bimi.data;
+  const external = logoUrl ?? (b?.logo === "url" ? (b.logo_url ?? "") : "");
+  const vmc = vmcUrl ?? b?.vmc_url ?? "";
+  return (
+    <Section
+      className="mt-8"
+      title="Brand logo (BIMI)"
+      description={
+        <>
+          Gmail, Apple Mail, Yahoo and others can show your logo next to mail from {domain}. They show it only when the
+          domain's DMARC policy is <Mono>p=quarantine</Mono> or <Mono>p=reject</Mono> for all mail, and Gmail and Apple
+          also want a mark certificate (VMC or CMC) bought from a certificate authority.
+        </>
+      }
+      action={
+        b?.logo && (
+          <Button variant="ghost" size="sm" onClick={() => remove.mutate()} disabled={remove.isPending}>
+            <Trash2Icon />
+            Remove
+          </Button>
+        )
+      }
+    >
+      {!b ? (
+        <Skeleton className="h-32 w-full" />
+      ) : (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-start gap-5">
+            <div className="grid size-24 shrink-0 place-items-center overflow-hidden rounded-full border bg-muted/40 text-xs text-muted-foreground">
+              {b.logo === "uploaded" && b.logo_url ? (
+                <img src={`/.well-known/bimi/${encodeURIComponent(domain)}.svg?v=${b.updated_at ?? 0}`} alt={`${domain} logo`} className="size-full object-cover" />
+              ) : b.logo === "url" ? (
+                "Elsewhere"
+              ) : (
+                "No logo"
+              )}
+            </div>
+            <div className="min-w-0 flex-1 space-y-2 text-sm">
+              {b.logo_url && (
+                <p className="break-all">
+                  Logo at <Mono>{b.logo_url}</Mono>
+                </p>
+              )}
+              <input
+                ref={file}
+                type="file"
+                accept=".svg,image/svg+xml"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (f) void upload(f);
+                }}
+              />
+              <Button variant="outline" size="sm" onClick={() => file.current?.click()} disabled={save.isPending}>
+                <UploadIcon />
+                Upload an SVG logo
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                SVG, 32 KB at most, square, with a <Mono>{"<title>"}</Mono>. Scripts, links, embedded images and
+                animation are refused. The full SVG Tiny PS profile BIMI asks for isn't checked here, so export the logo
+                as "SVG Tiny PS" from your design tool.
+              </p>
+            </div>
+          </div>
+          <form
+            className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const body: { logo_url?: string; vmc_url: string } = { vmc_url: vmc.trim() };
+              if (external.trim() && external.trim() !== b.logo_url) body.logo_url = external.trim();
+              save.mutate(body);
+            }}
+          >
+            <div className="space-y-2">
+              <Label htmlFor="bimi-url">Or a logo elsewhere</Label>
+              <Input
+                id="bimi-url"
+                type="url"
+                placeholder="https://cdn.example.com/logo.svg"
+                value={external}
+                onChange={(e) => setLogoUrl(e.target.value)}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="bimi-vmc">Mark certificate (optional)</Label>
+              <Input
+                id="bimi-vmc"
+                type="url"
+                placeholder="https://cdn.example.com/vmc.pem"
+                value={vmc}
+                onChange={(e) => setVmcUrl(e.target.value)}
+              />
+            </div>
+            <Button type="submit" disabled={save.isPending || (!b.logo && !external.trim())}>
+              Save
+            </Button>
+          </form>
+          {b.record && (
+            <p className="text-sm text-muted-foreground">
+              The record <Mono>{b.record.name}</Mono> is listed with the others above.
+            </p>
+          )}
+        </div>
+      )}
+    </Section>
+  );
+}
+
 export function DomainDnsPage() {
   const { name = "" } = useParams();
   const { data, isLoading, isFetching, refetch } = useQuery({
@@ -95,6 +257,15 @@ export function DomainDnsPage() {
           Check again
         </Button>
       </PageHeader>
+      {data?.warnings.map((w) => (
+        <p key={w} className="mb-4 flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
+          <TriangleAlertIcon className="mt-0.5 size-4 shrink-0 text-warning" />
+          <span>
+            <span className="font-medium">Warning: </span>
+            {w}
+          </span>
+        </p>
+      ))}
       {isLoading || !data ? (
         <Skeleton className="h-72 w-full" />
       ) : (
@@ -104,6 +275,7 @@ export function DomainDnsPage() {
           ))}
         </ul>
       )}
+      <BimiSection domain={name} />
     </>
   );
 }

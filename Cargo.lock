@@ -3400,6 +3400,7 @@ dependencies = [
  "mail-parser 1.0.4",
  "p256",
  "qrcode",
+ "quick-xml",
  "reqwest",
  "rexmail-acme",
  "rexmail-auth",

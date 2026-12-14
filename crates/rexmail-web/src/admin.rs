@@ -183,6 +183,10 @@ pub async fn domain_dns(
     }
     let keys = ctx.store.dkim_keys(&name)?;
     let reports = ctx.store.dmarc_report_address(&name)?;
+    let bimi = match ctx.store.bimi(&name)? {
+        Some(b) => crate::bimi::record_for(&ctx, &name, &b),
+        None => None,
+    };
     let wanted = wanted_records(&Wanted {
         domain: &name,
         hostname: &ctx.hostname,
@@ -191,6 +195,7 @@ pub async fn domain_dns(
         ipv4: None,
         ipv6: None,
         services: &ctx.services,
+        bimi: bimi.as_ref().map(|(l, a)| (l.as_str(), a.as_str())),
     });
     let live = match rexmail_setup::checks::resolver() {
         Ok(r) => rexmail_setup::checks::live_records(&r, &wanted).await,
@@ -233,10 +238,26 @@ pub async fn domain_dns(
             })
             .collect(),
     };
+    // BIMI logos only show under a strict DMARC policy, so say when the
+    // published one isn't.
+    let mut warnings = Vec::new();
+    if bimi.is_some()
+        && let Some(existing) = &live
+    {
+        let dmarc_name = format!("_dmarc.{name}");
+        let dmarc = existing
+            .iter()
+            .find(|r| r.name == dmarc_name && r.is_dmarc())
+            .map(|r| r.content.as_str());
+        if let Some(problem) = rexmail_setup::records::bimi_dmarc_problem(dmarc) {
+            warnings.push(problem);
+        }
+    }
     Ok(Json(json!({
         "domain": name,
         "checked": live.is_some(),
         "records": records,
+        "warnings": warnings,
     })))
 }
 

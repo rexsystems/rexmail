@@ -323,6 +323,42 @@ async fn applies_a_plan_and_leaves_foreign_records_alone() {
 }
 
 #[tokio::test]
+async fn bimi_and_dmarc_reports_are_published() {
+    let f = fake(vec![
+        json!({"type": "TXT", "name": "_dmarc.x.org", "content": "\"v=DMARC1; p=reject\""}),
+    ])
+    .await;
+    let cf = Cloudflare::new(TOKEN, Some(&f.url)).unwrap();
+    let zone = cf.find_zone("x.org").await.unwrap();
+    let want = vec![
+        Record::new(
+            "TXT",
+            "_dmarc.x.org",
+            "v=DMARC1; p=none; adkim=s; aspf=s; rua=mailto:dmarc@x.org",
+        ),
+        rexmail_setup::records::bimi_record(
+            "x.org",
+            "https://mail.x.org/.well-known/bimi/x.org.svg",
+            "",
+        ),
+    ];
+    let changes = plan::plan(&want, &cf.records(&zone).await.unwrap());
+    let done = cf.apply(&zone, &changes, |_| false).await.unwrap();
+    assert_eq!((done.created, done.updated), (1, 1));
+    assert_eq!(
+        f.find("TXT", "_dmarc.x.org")[0]["content"],
+        "\"v=DMARC1; p=reject; rua=mailto:dmarc@x.org\"",
+        "the owner's policy stays"
+    );
+    assert_eq!(
+        f.find("TXT", "default._bimi.x.org")[0]["content"],
+        "\"v=BIMI1; l=https://mail.x.org/.well-known/bimi/x.org.svg; a=\""
+    );
+    let again = plan::plan(&want, &cf.records(&zone).await.unwrap());
+    assert!(again.iter().all(|c| c.kind == ChangeKind::Keep));
+}
+
+#[tokio::test]
 async fn alias_is_replaced_by_an_address() {
     let f = fake(vec![
         json!({"type": "CNAME", "name": "mail.x.org", "content": "ghs.other.net"}),
