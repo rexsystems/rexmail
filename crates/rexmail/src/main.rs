@@ -607,6 +607,7 @@ async fn serve(config: Config, config_path: PathBuf) -> Result<()> {
     tokio::spawn(rexmail_queue::run(queue));
     tokio::spawn(maintenance(store.clone(), config.logs.clone()));
     tokio::spawn(delivery.clone().send_later_loop());
+    tokio::spawn(delivery.clone().webhook_loop());
     if config.filter.spam {
         tokio::spawn(rexmail_filter::housekeeping(
             store.clone(),

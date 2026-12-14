@@ -79,6 +79,8 @@ const MIGRATIONS: &[&str] = &[
     crate::spam::NOTIFY_MIGRATION,
     // 18: counts for TLS reports to other domains.
     crate::tlsrpt::MIGRATION,
+    // 19: webhooks for new mail.
+    crate::webhooks::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

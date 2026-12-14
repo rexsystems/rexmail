@@ -24,6 +24,7 @@ use tracing::{info, warn};
 mod addressing;
 mod booking;
 mod later;
+pub mod webhooks;
 
 pub use addressing::{add_footer, tag_subject};
 pub use later::{Held, without_date};
@@ -41,6 +42,8 @@ pub struct Delivery {
     /// Scans mail sent from the webmail and the APIs. `None`, the
     /// default, scans nothing.
     pub antivirus: Option<Antivirus>,
+    /// Wakes the webhook runner when new posts are waiting.
+    pub webhook_wake: Arc<Notify>,
 }
 
 /// Virus scanning settings.
@@ -231,6 +234,7 @@ impl Delivery {
             dkim: Signer::new(),
             queue_wake: Arc::new(Notify::new()),
             antivirus: None,
+            webhook_wake: Arc::new(Notify::new()),
         }
     }
 
@@ -710,6 +714,18 @@ impl Delivery {
             };
             st.append(mailbox.id, blob, size, now(), &f.flags)?;
             folders.push(mailbox.name);
+        }
+        if let Some(first) = folders.first() {
+            self.queue_webhooks(
+                st,
+                account_id,
+                &info.address,
+                mail_from,
+                first,
+                junk && first == "Junk",
+                spam,
+                local,
+            );
         }
         let mut status = DeliveryStatus::Delivered;
         let mut detail = if folders.is_empty() {

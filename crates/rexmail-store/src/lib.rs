@@ -24,6 +24,7 @@ mod spam;
 pub mod time;
 mod tls;
 mod tlsrpt;
+mod webhooks;
 
 pub use addressing::{
     AliasDomain, BccKind, BccMap, DomainOptions, MAX_TEMPORARY_ALIASES, MAX_TEMPORARY_DAYS,
@@ -65,6 +66,10 @@ pub use tls::{
     AccountTls, MAX_TLS_POLICIES, StoredSts, TlsPolicy, TlsPolicyEntry, valid_tls_domain,
 };
 pub use tlsrpt::TlsRptCount;
+pub use webhooks::{
+    MAX_PENDING_PER_WEBHOOK, MAX_WEBHOOK_URL, MAX_WEBHOOKS, Webhook, WebhookJob, WebhookSettings,
+    WebhookTarget, check_webhook_url,
+};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{

@@ -35,6 +35,7 @@ import { ForwardingPage } from "@/pages/forwarding";
 import { ResourcesPage } from "@/pages/resources";
 import { TlsPage } from "@/pages/tls";
 import { TemporaryAddressesPage } from "@/pages/temporary-addresses";
+import { WebhooksPage } from "@/pages/webhooks";
 import { SearchPage } from "@/pages/search";
 import { SecurityPage } from "@/pages/security";
 import { QuarantinePage, SpamAdminPage, SpamPage } from "@/pages/spam";
@@ -129,6 +130,7 @@ export function App() {
           path="temporary-addresses"
           element={<TemporaryAddressesPage />}
         />
+        <Route path="webhooks" element={<WebhooksPage />} />
         <Route path="spam" element={<SpamPage />} />
         <Route path="quarantine" element={<QuarantinePage />} />
         <Route path="*" element={<Navigate to={home} replace />} />

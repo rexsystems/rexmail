@@ -33,6 +33,7 @@ import {
   Trash2Icon,
   UsersIcon,
   WaypointsIcon,
+  WebhookIcon,
   KeyRoundIcon,
   ShieldBanIcon,
   ShieldXIcon,
@@ -515,6 +516,10 @@ function Nav({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
         <NavLink to="/filters" onClick={onNavigate} className={linkClass}>
           <ForwardIcon className="size-4 opacity-70" />
           Forwarding and filters
+        </NavLink>
+        <NavLink to="/webhooks" onClick={onNavigate} className={linkClass}>
+          <WebhookIcon className="size-4 opacity-70" />
+          Webhooks
         </NavLink>
         <NavLink to="/spam" end onClick={onNavigate} className={linkClass}>
           <ShieldBanIcon className="size-4 opacity-70" />

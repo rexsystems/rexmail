@@ -41,6 +41,7 @@ mod session;
 mod spam;
 mod tls;
 mod totp;
+mod webhooks;
 
 pub use monitor::{Monitor, serve_monitoring};
 pub use server::{http_redirect, https_config, serve_https, serve_https_behind};
@@ -282,6 +283,13 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
             "/accounts/{id}/limits",
             get(limits::get_account).put(limits::set_account),
         )
+        .route("/me/webhooks", get(webhooks::list).post(webhooks::add))
+        .route(
+            "/me/webhooks/{id}",
+            patch(webhooks::update).delete(webhooks::remove),
+        )
+        .route("/me/webhooks/{id}/secret", post(webhooks::new_secret_for))
+        .route("/me/webhooks/{id}/test", post(webhooks::test))
         .route("/me/spam", get(spam::get_spam).put(spam::set_spam))
         .route("/me/spam/notify", put(spam::set_notify))
         .route("/me/spam/lists", post(spam::add_list))

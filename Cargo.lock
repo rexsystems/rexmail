@@ -3109,18 +3109,24 @@ dependencies = [
 name = "rexmail-delivery"
 version = "0.1.0"
 dependencies = [
+ "hex",
+ "hmac",
  "jiff 1.1.1",
  "mail-parser 1.0.4",
+ "reqwest",
  "rexmail-auth",
  "rexmail-filter",
  "rexmail-mailauth",
  "rexmail-metrics",
  "rexmail-rules",
  "rexmail-store",
+ "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]
