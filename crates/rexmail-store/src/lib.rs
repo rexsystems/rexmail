@@ -12,6 +12,7 @@ mod apppass;
 mod autoreply;
 mod blob;
 mod delegation;
+mod dmarc_reports;
 mod forwarding;
 mod jmap;
 mod logs;
@@ -38,6 +39,10 @@ pub use apppass::{AppPassword, Protocol, app_password_hash};
 pub use autoreply::{AutoReply, MAX_AUTO_REPLIES, MAX_TEMPLATES, ReplyTemplate};
 pub use blob::{BlobId, BlobStore};
 pub use delegation::{Booking, BookingOutcome, Resource, ResourceBooking, ResourceKind};
+pub use dmarc_reports::{
+    DmarcAuth, DmarcFilter, DmarcReport, DmarcReportInfo, DmarcRow, DmarcSource, DmarcSummary,
+    MAX_DMARC_REPORTS_PER_DAY, MAX_DMARC_ROWS, MAX_DMARC_SOURCES,
+};
 pub use forwarding::{ForwardingHost, HostPattern};
 pub use jmap::{ChangeKind, Changes, Upload};
 pub use logs::{

@@ -32,6 +32,7 @@ import {
   SendIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
+  MailCheckIcon,
   Trash2Icon,
   UsersIcon,
   WaypointsIcon,
@@ -78,6 +79,7 @@ import { cn } from "@/lib/utils";
 const adminLinks = [
   { to: "/", label: "Overview", icon: LayoutDashboardIcon, end: true },
   { to: "/domains", label: "Domains", icon: GlobeIcon },
+  { to: "/dmarc", label: "DMARC reports", icon: MailCheckIcon },
   { to: "/accounts", label: "Accounts", icon: UsersIcon },
   { to: "/aliases", label: "Aliases", icon: AtSignIcon },
   { to: "/addresses", label: "Address rules", icon: SignpostIcon },
@@ -96,6 +98,7 @@ const adminLinks = [
 const domainAdminLinks = adminLinks.filter((l) =>
   [
     "/domains",
+    "/dmarc",
     "/accounts",
     "/aliases",
     "/addresses",

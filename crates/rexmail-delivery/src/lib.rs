@@ -23,6 +23,7 @@ use tracing::{info, warn};
 
 mod addressing;
 mod booking;
+pub mod dmarc_reports;
 mod later;
 pub mod push;
 pub mod webhooks;

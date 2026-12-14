@@ -64,6 +64,44 @@ curl "https://mail.example.com/api/logs/deliveries?q=client@example.net" \
   -H "Authorization: Bearer $REXMAIL_KEY"
 ```
 
+## DMARC reports
+
+Providers like Gmail and Outlook send a daily aggregate report (RFC 7489) to
+the addresses in a domain's DMARC record (`rua=mailto:…`). rexmail reads them
+when the domain names a local address that collects them, under **DMARC
+reports** in the panel or with `PUT /api/domains/{name}/dmarc`:
+
+```sh
+curl -X PUT https://mail.example.com/api/domains/example.com/dmarc \
+  -H "Authorization: Bearer $REXMAIL_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"report_address": "dmarc@example.com"}'
+```
+
+- The address must reach a mailbox here. Mail to it is delivered as usual;
+  reports attached to it as `.xml`, `.xml.gz` or `.zip` are read and kept as
+  well. The domain's DNS records (`GET /api/domains/{name}/dns` and the
+  setup wizard) then ask for `rua=mailto:<address>` in the DMARC record,
+  adding it to an existing record and keeping its policy. An address in
+  another domain also needs that domain to publish
+  `<domain>._report._dmarc.<its domain> TXT "v=DMARC1"`; the answer names it
+  in `authorization_record`.
+- A report is kept only when it is about that domain or one of its
+  subdomains. The same report (same reporter and id) sent again is ignored,
+  and at most 500 a day are kept per domain.
+- Anyone can mail that address, so reports are read with limits: 5 MB
+  packed, 16 MB unpacked, 10,000 rows, 12 levels of nesting, no DTDs. A
+  report past them is skipped.
+- `GET /api/dmarc/summary?domain=&since=&until=` sums up a time (30 days
+  by default): messages, DKIM, SPF and DMARC passes and rates, what receivers
+  quarantined or rejected, and the 100 busiest sending addresses with their
+  failures. `GET /api/dmarc/reports` lists the reports and
+  `GET /api/dmarc/reports/{id}` shows one with its rows. Without `domain`,
+  they cover every domain the caller manages; domain admins only ever see
+  their own domains.
+- Reports are removed `dmarc_report_days` (in `[logs]`, 180 by default; 0
+  keeps them) after the time they cover ends.
+
 ## Answers and errors
 
 Requests and answers are JSON. Times are Unix times in seconds and sizes are

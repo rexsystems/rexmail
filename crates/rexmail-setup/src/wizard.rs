@@ -322,11 +322,16 @@ pub async fn run(args: SetupArgs, config_path: &Path) -> Result<()> {
 
     // 4. DNS.
     heading(4, "DNS records");
+    // Reports go where the panel says the domain collects them, or else
+    // to the admin.
+    let reports = store
+        .dmarc_report_address(&domain)?
+        .unwrap_or_else(|| admin.clone());
     let wanted = plan::wanted_records(&Wanted {
         domain: &domain,
         hostname: &hostname,
         keys: &keys,
-        dmarc_reports: Some(&admin),
+        dmarc_reports: Some(&reports),
         ipv4: outside.ipv4,
         ipv6: outside.ipv6,
         services: &Services::from_config(&config),

@@ -77,6 +77,7 @@ type Who = "admin" | "manager" | "all";
 const places: { to: string; label: string; words: string; who: Who }[] = [
   { to: "/", label: "Overview", words: "home dashboard status certificate queue uptime version", who: "admin" },
   { to: "/domains", label: "Domains", words: "dns records dkim spf dmarc mx add domain", who: "manager" },
+  { to: "/dmarc", label: "DMARC reports", words: "dmarc rua aggregate reports dkim spf alignment spoofing sources", who: "manager" },
   { to: "/accounts", label: "Accounts", words: "users people mailboxes reset password new account admin role two-step quota", who: "manager" },
   { to: "/aliases", label: "Aliases", words: "extra address forward", who: "manager" },
   { to: "/addresses", label: "Address rules", words: "catch-all catchall plus tagged footer signature send as bcc recipient map alias domain", who: "manager" },

@@ -36,6 +36,9 @@
       "name": "Spam"
     },
     {
+      "name": "DMARC reports"
+    },
+    {
       "name": "Status and logs"
     },
     {
@@ -1290,6 +1293,114 @@
               "application/json": {
                 "example": {
                   "status": "ok"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/domains/{name}/dmarc": {
+      "get": {
+        "tags": [
+          "DMARC reports"
+        ],
+        "summary": "See where a domain collects its DMARC reports",
+        "operationId": "get_domains_name_dmarc",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "`authorization_record` is the record the address's own domain must publish when it differs from this one (RFC 7489 section 7.1); otherwise null.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "domain": "example.com",
+                  "report_address": "dmarc@example.com",
+                  "rua": "mailto:dmarc@example.com",
+                  "authorization_record": null,
+                  "keep_days": 180
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "DMARC reports"
+        ],
+        "summary": "Set where a domain collects its DMARC reports",
+        "operationId": "put_domains_name_dmarc",
+        "x-scope": "write",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Aggregate reports attached to mail delivered to this address are read and kept; the mail is still delivered as usual. The address must reach a mailbox on this server. Put it in the domain's DMARC record as `rua=mailto:…`; the domain's DNS records show it.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "report_address": {
+                    "type": "string",
+                    "nullable": true,
+                    "description": "A local address. Empty or null stops collecting."
+                  }
+                }
+              },
+              "example": {
+                "report_address": "dmarc@example.com"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "domain": "example.com",
+                  "report_address": "dmarc@example.com",
+                  "rua": "mailto:dmarc@example.com",
+                  "authorization_record": null,
+                  "keep_days": 180
                 }
               }
             }
@@ -3252,6 +3363,277 @@
                     }
                   ],
                   "recent": []
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/dmarc/summary": {
+      "get": {
+        "tags": [
+          "DMARC reports"
+        ],
+        "summary": "Sum up DMARC reports",
+        "operationId": "get_dmarc_summary",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Messages reported, how many passed DKIM, SPF and DMARC (either aligned), what receivers did with the rest, and the 100 busiest sending addresses with their failures. Rates are 0 to 1, or null with no messages.",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "query",
+            "required": false,
+            "description": "One domain. Left out: every domain the key's owner manages.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Reports whose time ends after this Unix time. Default: 30 days before `until`.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "description": "Reports whose time begins before this Unix time. Default: now.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "since": 1765065600,
+                  "until": 1767657600,
+                  "reports": 31,
+                  "messages": 1250,
+                  "dkim_pass": 1238,
+                  "spf_pass": 1201,
+                  "dmarc_pass": 1240,
+                  "dkim_rate": 0.99,
+                  "spf_rate": 0.961,
+                  "dmarc_rate": 0.992,
+                  "quarantined": 10,
+                  "rejected": 0,
+                  "sources": [
+                    {
+                      "source_ip": "203.0.113.25",
+                      "messages": 1200,
+                      "dkim_fail": 0,
+                      "spf_fail": 2,
+                      "dmarc_fail": 0,
+                      "header_from": [
+                        "example.com"
+                      ],
+                      "reporters": [
+                        "google.com",
+                        "Enterprise Outlook"
+                      ]
+                    },
+                    {
+                      "source_ip": "198.51.100.77",
+                      "messages": 10,
+                      "dkim_fail": 10,
+                      "spf_fail": 10,
+                      "dmarc_fail": 10,
+                      "header_from": [
+                        "example.com"
+                      ],
+                      "reporters": [
+                        "google.com"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/dmarc/reports": {
+      "get": {
+        "tags": [
+          "DMARC reports"
+        ],
+        "summary": "List DMARC reports",
+        "operationId": "get_dmarc_reports",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "Newest first. `failed` counts messages that failed DMARC. Reports are kept for `keep_days` after the time they cover (`[logs] dmarc_report_days`).",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "query",
+            "required": false,
+            "description": "One domain. Left out: every domain the key's owner manages.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "Reports whose time ends after this Unix time. Default: 30 days before `until`.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "description": "Reports whose time begins before this Unix time. Default: now.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "1 to 500.",
+            "schema": {
+              "type": "integer",
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "reports": [
+                    {
+                      "id": 12,
+                      "domain": "example.com",
+                      "policy_domain": "example.com",
+                      "org_name": "google.com",
+                      "email": "noreply-dmarc-support@google.com",
+                      "report_id": "13849204857102938475",
+                      "date_begin": 1765670400,
+                      "date_end": 1765756799,
+                      "policy": {
+                        "p": "quarantine",
+                        "sp": "quarantine",
+                        "pct": 100,
+                        "adkim": "r",
+                        "aspf": "r"
+                      },
+                      "messages": 50,
+                      "failed": 5,
+                      "received_at": 1765760000
+                    }
+                  ],
+                  "keep_days": 180
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/dmarc/reports/{id}": {
+      "get": {
+        "tags": [
+          "DMARC reports"
+        ],
+        "summary": "See a DMARC report",
+        "operationId": "get_dmarc_reports_id",
+        "x-scope": "read",
+        "security": [
+          {
+            "apiKey": []
+          }
+        ],
+        "description": "The report with its rows: per sending address, the count, what the receiver did, the aligned DKIM and SPF results and the raw ones (`detail` is the DKIM selector or the SPF scope).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "example": {
+                  "id": 12,
+                  "domain": "example.com",
+                  "policy_domain": "example.com",
+                  "org_name": "google.com",
+                  "email": "noreply-dmarc-support@google.com",
+                  "report_id": "13849204857102938475",
+                  "date_begin": 1765670400,
+                  "date_end": 1765756799,
+                  "policy": {
+                    "p": "quarantine",
+                    "sp": "quarantine",
+                    "pct": 100,
+                    "adkim": "r",
+                    "aspf": "r"
+                  },
+                  "messages": 50,
+                  "failed": 5,
+                  "received_at": 1765760000,
+                  "rows": [
+                    {
+                      "source_ip": "198.51.100.77",
+                      "count": 5,
+                      "disposition": "quarantine",
+                      "dkim": "fail",
+                      "spf": "fail",
+                      "dmarc": "fail",
+                      "header_from": "example.com",
+                      "envelope_from": "",
+                      "reasons": [],
+                      "auth": [
+                        {
+                          "method": "spf",
+                          "domain": "spammer.example.net",
+                          "detail": "",
+                          "result": "softfail"
+                        }
+                      ]
+                    }
+                  ]
                 }
               }
             }

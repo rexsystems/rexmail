@@ -281,6 +281,10 @@ pub struct LogsConfig {
     /// Changes made in the panel or from the command line.
     #[serde(default = "default_audit_days")]
     pub audit_days: u32,
+    /// DMARC reports other providers sent about the domains, counted from
+    /// the end of the time each covers.
+    #[serde(default = "default_dmarc_report_days")]
+    pub dmarc_report_days: u32,
 }
 
 impl Default for LogsConfig {
@@ -289,6 +293,7 @@ impl Default for LogsConfig {
             delivery_days: default_delivery_days(),
             login_days: default_login_days(),
             audit_days: default_audit_days(),
+            dmarc_report_days: default_dmarc_report_days(),
         }
     }
 }
@@ -305,6 +310,11 @@ fn default_login_days() -> u32 {
 /// what, so it is kept unless an admin sets a limit.
 fn default_audit_days() -> u32 {
     0
+}
+
+/// Half a year shows trends without keeping every report for good.
+fn default_dmarc_report_days() -> u32 {
+    180
 }
 
 fn default_reject_score() -> f64 {
@@ -779,6 +789,7 @@ mod tests {
             "kept for a limited time unless told otherwise"
         );
         assert_eq!(cfg.logs.audit_days, 0, "admin changes are kept");
+        assert_eq!(cfg.logs.dmarc_report_days, 180);
         assert!(cfg.listen.metrics.is_none());
         let cfg = Config::from_toml(&format!(
             "{base}[listen]\nmetrics = \"127.0.0.1:9464\"\n[logs]\ndelivery_days = 7\naudit_days = 0\n"

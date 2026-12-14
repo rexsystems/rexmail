@@ -64,3 +64,4 @@ auth_block_seconds = 900
 delivery_days = 30  # mail sent, received, put off and refused
 login_days = 90     # sign-ins, the failed ones too
 audit_days = 0      # changes made by admins, kept for good
+dmarc_report_days = 180  # DMARC reports from other providers

@@ -87,6 +87,8 @@ const MIGRATIONS: &[&str] = &[
     crate::snooze::MIGRATION,
     // 22: Web Push notifications.
     crate::push::MIGRATION,
+    // 23: DMARC aggregate reports.
+    crate::dmarc_reports::MIGRATION,
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {

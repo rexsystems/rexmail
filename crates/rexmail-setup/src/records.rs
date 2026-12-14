@@ -203,9 +203,85 @@ pub fn merge_spf(existing: &str) -> Option<String> {
     Some(out.join(" "))
 }
 
+/// The address in a wanted DMARC record's `rua=mailto:` tag, if any.
+pub fn dmarc_rua(content: &str) -> Option<&str> {
+    content.split(';').find_map(|t| {
+        let (k, v) = t.split_once('=')?;
+        if !k.trim().eq_ignore_ascii_case("rua") {
+            return None;
+        }
+        let v = v.trim();
+        v.get(..7)
+            .filter(|p| p.eq_ignore_ascii_case("mailto:"))
+            .map(|_| &v[7..])
+    })
+}
+
+/// Adds `mailto:<address>` to the report addresses (`rua`) of an existing
+/// DMARC record. The policy and the other addresses stay as they are.
+/// Returns `None` when the address is already there.
+pub fn merge_dmarc_rua(existing: &str, address: &str) -> Option<String> {
+    let want = format!("mailto:{address}");
+    let mut tags: Vec<String> = existing
+        .split(';')
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let rua = tags.iter_mut().find(|t| {
+        t.split_once('=')
+            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("rua"))
+    });
+    match rua {
+        Some(tag) => {
+            let (_, list) = tag.split_once('=').unwrap_or_default();
+            let mut uris: Vec<&str> = list
+                .split(',')
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .collect();
+            // A size limit (`!10m`) may follow the address.
+            if uris
+                .iter()
+                .any(|u| u.split('!').next().unwrap_or(u).eq_ignore_ascii_case(&want))
+            {
+                return None;
+            }
+            uris.push(&want);
+            *tag = format!("rua={}", uris.join(","));
+        }
+        None => tags.push(format!("rua={want}")),
+    }
+    Some(tags.join("; "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dmarc_report_addresses_are_added() {
+        assert_eq!(
+            dmarc_rua("v=DMARC1; p=none; rua=mailto:d@x.org"),
+            Some("d@x.org")
+        );
+        assert_eq!(dmarc_rua("v=DMARC1; p=none"), None);
+        assert_eq!(
+            merge_dmarc_rua("v=DMARC1; p=reject", "d@x.org").as_deref(),
+            Some("v=DMARC1; p=reject; rua=mailto:d@x.org")
+        );
+        assert_eq!(
+            merge_dmarc_rua(
+                "v=DMARC1;p=reject;rua=mailto:a@vendor.com;pct=100",
+                "d@x.org"
+            )
+            .as_deref(),
+            Some("v=DMARC1; p=reject; rua=mailto:a@vendor.com,mailto:d@x.org; pct=100")
+        );
+        assert_eq!(
+            merge_dmarc_rua("v=DMARC1; p=none; RUA=mailto:D@x.org!10m", "d@x.org"),
+            None
+        );
+    }
 
     #[test]
     fn txt_quoting_round_trips() {

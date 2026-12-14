@@ -1150,6 +1150,8 @@ async fn cmd_data(conn: &mut Conn, ctx: &SmtpContext, s: &mut Session) -> io::Re
             if let Some(id) = account {
                 st.record_send(id, remote)?;
             }
+            // The mail is kept; DMARC reports in it are read on top.
+            rexmail_delivery::dmarc_reports::collect(st, &rcpt_addrs, &body);
             Ok::<_, SubmitError>(counts)
         })
         .await;

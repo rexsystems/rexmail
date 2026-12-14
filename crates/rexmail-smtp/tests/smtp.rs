@@ -1094,3 +1094,60 @@ async fn a_dot_after_a_bare_line_feed_does_not_end_the_message() {
         "{raw}"
     );
 }
+
+#[tokio::test]
+async fn dmarc_reports_are_kept_and_still_delivered() {
+    let e = env();
+    e.store
+        .set_dmarc_report_address("example.com", Some("hello@example.com"))
+        .unwrap();
+    let addr = start(e.ctx.clone(), Mode::Inbound).await;
+    let report = "From: noreply-dmarc-support@google.com\r\nTo: hello@example.com\r\n\
+Subject: Report domain: example.com Submitter: google.com\r\nMIME-Version: 1.0\r\n\
+Content-Type: text/xml; name=report.xml\r\nContent-Disposition: attachment; filename=report.xml\r\n\r\n\
+<?xml version=\"1.0\"?><feedback><report_metadata><org_name>google.com</org_name>\r\n\
+<report_id>42</report_id><date_range><begin>1765670400</begin><end>1765756799</end></date_range>\r\n\
+</report_metadata><policy_published><domain>example.com</domain><p>none</p></policy_published>\r\n\
+<record><row><source_ip>203.0.113.25</source_ip><count>2</count><policy_evaluated>\r\n\
+<disposition>none</disposition><dkim>pass</dkim><spf>fail</spf></policy_evaluated></row>\r\n\
+<identifiers><header_from>example.com</header_from></identifiers></record></feedback>";
+    let mut c = Client {
+        io: BufReader::new(TcpStream::connect(addr).await.unwrap()),
+    };
+    c.reply().await;
+    c.cmd("EHLO mail-sor-f41.google.com").await;
+    c.cmd("MAIL FROM:<noreply-dmarc-support@google.com>").await;
+    assert!(
+        c.cmd("RCPT TO:<hello@example.com>")
+            .await
+            .starts_with("250")
+    );
+    // Also to someone else in the same message: once is enough.
+    assert!(c.cmd("RCPT TO:<bob@example.com>").await.starts_with("250"));
+    c.cmd("DATA").await;
+    let r = c.cmd(&format!("{report}\r\n.")).await;
+    assert!(r.starts_with("250"), "{r}");
+    c.cmd("QUIT").await;
+
+    let all = e
+        .store
+        .dmarc_reports(&rexmail_store::DmarcFilter::default(), 10)
+        .unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        (
+            all[0].domain.as_str(),
+            all[0].org_name.as_str(),
+            all[0].messages
+        ),
+        ("example.com", "google.com", 2)
+    );
+    // The message itself is in Alice's inbox as always.
+    let alice = e
+        .store
+        .account_by_address("alice@example.com")
+        .unwrap()
+        .unwrap();
+    let inbox = e.store.mailbox(alice.id, "INBOX").unwrap().unwrap();
+    assert_eq!(e.store.messages(inbox.id).unwrap().len(), 1);
+}

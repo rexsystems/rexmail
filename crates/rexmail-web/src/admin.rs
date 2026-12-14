@@ -182,11 +182,12 @@ pub async fn domain_dns(
         return Err(ApiError::not_found("domain"));
     }
     let keys = ctx.store.dkim_keys(&name)?;
+    let reports = ctx.store.dmarc_report_address(&name)?;
     let wanted = wanted_records(&Wanted {
         domain: &name,
         hostname: &ctx.hostname,
         keys: &keys,
-        dmarc_reports: None,
+        dmarc_reports: reports.as_deref(),
         ipv4: None,
         ipv6: None,
         services: &ctx.services,

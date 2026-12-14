@@ -19,6 +19,7 @@ import { ApiDocsPage } from "@/pages/api-docs";
 import { ApiKeysPage } from "@/pages/api-keys";
 import { AuditPage } from "@/pages/audit";
 import { BackupsPage } from "@/pages/backups";
+import { DmarcPage } from "@/pages/dmarc";
 import { DomainDnsPage } from "@/pages/domain-dns";
 import { DomainsPage } from "@/pages/domains";
 import { CalendarsPage } from "@/pages/calendars";
@@ -109,6 +110,7 @@ export function App() {
           <>
             <Route path="domains" element={<DomainsPage />} />
             <Route path="domains/:name" element={<DomainDnsPage />} />
+            <Route path="dmarc" element={<DmarcPage />} />
             <Route path="accounts" element={<AccountsPage />} />
             <Route path="aliases" element={<AliasesPage />} />
             <Route path="addresses" element={<AddressesPage />} />

@@ -6,7 +6,7 @@
 //! SPF record goes ahead; anything that would replace a record pointing
 //! elsewhere is marked so the owner confirms it first.
 
-use crate::records::{Record, merge_spf};
+use crate::records::{Record, dmarc_rua, merge_dmarc_rua, merge_spf};
 use rexmail_autoconfig::Services;
 use rexmail_store::DkimKeyRecord;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -281,7 +281,26 @@ fn plan_one(want: &Record, existing: &[Record]) -> Change {
                     want.clone(),
                     "tells other servers what to do with mail that fails the checks",
                 ),
-                Some(d) => Change::keep(d.clone(), "keeps your DMARC policy as it is"),
+                Some(d) => match dmarc_rua(&want.content)
+                    .and_then(|a| merge_dmarc_rua(&d.content, a).map(|merged| (a, merged)))
+                {
+                    // The policy is the owner's; only the report address
+                    // this server collects at is added.
+                    Some((address, merged)) => {
+                        let mut new = d.clone();
+                        new.id = None;
+                        new.content = merged;
+                        Change::update(
+                            new,
+                            dmarc,
+                            format!(
+                                "sends DMARC reports to {address} too and keeps your policy as it is"
+                            ),
+                            false,
+                        )
+                    }
+                    None => Change::keep(d.clone(), "keeps your DMARC policy as it is"),
+                },
             }
         }
         "TXT" => {
@@ -459,6 +478,24 @@ mod tests {
         let c = plan_one(&want, std::slice::from_ref(&mine));
         assert_eq!(c.kind, ChangeKind::Keep);
         assert_eq!(c.new, mine);
+
+        // A report address is added to the owner's record, policy kept.
+        let want = Record::new(
+            "TXT",
+            "_dmarc.x.org",
+            "v=DMARC1; p=none; rua=mailto:d@x.org",
+        );
+        let c = plan_one(&want, std::slice::from_ref(&mine));
+        assert_eq!((c.kind, c.needs_confirmation), (ChangeKind::Update, false));
+        assert_eq!(c.new.content, "v=DMARC1; p=reject; rua=mailto:d@x.org");
+        assert_eq!(c.old, vec![mine]);
+        assert!(c.why.contains("d@x.org"), "{}", c.why);
+        let there = Record::new(
+            "TXT",
+            "_dmarc.x.org",
+            "v=DMARC1; p=reject; rua=mailto:d@x.org",
+        );
+        assert_eq!(plan_one(&want, &[there]).kind, ChangeKind::Keep);
     }
 
     #[test]

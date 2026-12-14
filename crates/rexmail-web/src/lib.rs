@@ -27,6 +27,7 @@ mod auth;
 mod autoconfig;
 mod backups;
 mod dav;
+mod dmarc;
 mod error;
 mod forwarding;
 mod imapsync;
@@ -345,6 +346,13 @@ pub fn router(ctx: Arc<WebContext>) -> Router {
         .route("/domains", get(admin::domains).post(admin::add_domain))
         .route("/domains/{name}", delete(admin::delete_domain))
         .route("/domains/{name}/dns", get(admin::domain_dns))
+        .route(
+            "/domains/{name}/dmarc",
+            get(dmarc::get_settings).put(dmarc::set_settings),
+        )
+        .route("/dmarc/summary", get(dmarc::summary))
+        .route("/dmarc/reports", get(dmarc::reports))
+        .route("/dmarc/reports/{id}", get(dmarc::report))
         .route("/accounts", get(admin::accounts).post(admin::add_account))
         .route(
             "/accounts/{id}",

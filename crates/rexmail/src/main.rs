@@ -759,14 +759,15 @@ async fn maintenance(store: Store, logs: rexmail_config::LogsConfig) {
                     st.sweep_uploads(24 * 3600)?,
                     // A month of changes lets apps that were offline catch up.
                     st.prune_changes(30 * 24 * 3600)?,
-                    st.expire_logs(logs.delivery_days, logs.login_days, logs.audit_days)?,
+                    st.expire_logs(logs.delivery_days, logs.login_days, logs.audit_days)?
+                        + st.expire_dmarc_reports(logs.dmarc_report_days)?,
                 ))
             })
             .await;
         match done {
             Ok((s, u, c, l)) if s + u + c + l > 0 => {
                 info!(
-                    "cleanup: {s} sessions, {u} uploads, {c} old changes, {l} log entries removed"
+                    "cleanup: {s} sessions, {u} uploads, {c} old changes, {l} log entries and reports removed"
                 )
             }
             Ok(_) => {}
